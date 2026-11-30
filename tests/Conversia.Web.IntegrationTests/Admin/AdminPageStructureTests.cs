@@ -47,6 +47,7 @@ public class AdminPageStructureTests(TestApiFactory api)
                      {
                          "/admin", $"/admin?buscar={Uri.EscapeDataString("droguería")}", "/admin/auditoria", $"/admin/auditoria?empresa={active.TenantId}",
                          $"/admin/empresas/{active.TenantId}", $"/admin/empresas/{active.TenantId}/estado/suspender", $"/admin/empresas/{active.TenantId}/lineas/{line}/desactivar",
+                         $"/admin/empresas/{active.TenantId}/usuarios",
                      })
             {
                 pages.Add((path, (await session.GetAsync(path)).ShouldBe(HttpStatusCode.OK), true));

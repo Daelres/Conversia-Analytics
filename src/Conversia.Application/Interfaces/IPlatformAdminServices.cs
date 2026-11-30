@@ -1,6 +1,7 @@
 using Conversia.Application.DTOs;
 using Conversia.Application.DTOs.Admin;
 using Conversia.Application.DTOs.Auth;
+using Conversia.Domain.Enums;
 
 namespace Conversia.Application.Interfaces;
 
@@ -62,6 +63,19 @@ public interface IPlatformAdminService
     Task<TenantLineResponse> DeactivateChannelAsync(Guid adminId, Guid tenantId, Guid channelId, CancellationToken cancellationToken = default);
 
     Task<PagedResponse<AuditEntryResponse>> ListAuditAsync(AdminAuditQuery query, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The users of a company with their permissions and owner flag (docs/PLATFORM_ADMIN.md, "Users and permissions"). Throws
+    /// <see cref="Exceptions.TenantNotFoundException"/>.
+    /// </summary>
+    Task<IReadOnlyList<TenantUserResponse>> ListTenantUsersAsync(Guid tenantId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Grants (<paramref name="grant"/> true) or revokes a permission of a user of the company, whatever anyone holds. Audited
+    /// (<c>user.permission_granted</c> / <c>user.permission_revoked</c>); a change that changes nothing writes nothing. Throws
+    /// <see cref="Exceptions.TenantNotFoundException"/>, and <see cref="Exceptions.UserNotFoundException"/> for a user of another company.
+    /// </summary>
+    Task SetUserPermissionAsync(Guid adminId, Guid tenantId, Guid userId, Permission permission, bool grant, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Deletes a cancelled company's data now (the deletion job does it in the background): the typed name must be the company's and the

@@ -1,3 +1,4 @@
+using Conversia.Application.DTOs.Admin;
 using Conversia.Application.DTOs.Users;
 using Conversia.Domain.Enums;
 
@@ -36,4 +37,20 @@ public interface IPermissionService
     /// and does not hold <paramref name="permission"/>.
     /// </summary>
     Task RevokePermissionAsync(Guid callerTenantId, Guid callerUserId, Guid targetUserId, Permission permission, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The users of <paramref name="tenantId"/> with their permissions, owner first, for the platform administrator (no company claim in its
+    /// token: the scope is set to that company).
+    /// </summary>
+    Task<IReadOnlyList<TenantUserResponse>> ListUsersForPlatformAdminAsync(Guid tenantId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The platform administrator grants <paramref name="permission"/> to a user of <paramref name="tenantId"/>, whatever anyone holds
+    /// (the holder and self rules are the company's, not the administrator's). Throws <see cref="Exceptions.UserNotFoundException"/> when
+    /// the user does not exist or belongs to another company. False when the user already held it (nothing changed).
+    /// </summary>
+    Task<bool> GrantAsPlatformAdminAsync(Guid tenantId, Guid targetUserId, Permission permission, CancellationToken cancellationToken = default);
+
+    /// <summary>The revoke of <see cref="GrantAsPlatformAdminAsync"/>: false when the user did not hold it.</summary>
+    Task<bool> RevokeAsPlatformAdminAsync(Guid tenantId, Guid targetUserId, Permission permission, CancellationToken cancellationToken = default);
 }

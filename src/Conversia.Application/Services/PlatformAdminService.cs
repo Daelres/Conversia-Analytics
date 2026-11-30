@@ -25,15 +25,19 @@ public class PlatformAdminService : IPlatformAdminService
     private readonly ITenantSendRateLimits? _sendLimits;
     private readonly ILineLicenseRepository? _licenses;
     private readonly TenantLifecycleService _lifecycle;
+    private readonly IPermissionService? _permissions;
 
     /// <param name="defaults">The deployment defaults the company limits fall back to; the built-in ones when not given.</param>
     /// <param name="sendLimits">The send limiter of this instance, told at once of a new per-company limit.</param>
     /// <param name="licenses">The licence inventory, for the licences of a company in its detail.</param>
     /// <param name="lifecycle">Cancelling and deleting a company (retention window, deletion job); the defaults when not given.</param>
+    /// <param name="permissions">The company users' permissions, for the administrator to manage them.</param>
     public PlatformAdminService(
         IPlatformAdminQueries queries, ITenantUnitOfWork unitOfWork, TimeProvider time, PlatformLimitDefaults? defaults = null,
-        ITenantSendRateLimits? sendLimits = null, ILineLicenseRepository? licenses = null, TenantLifecycleService? lifecycle = null)
+        ITenantSendRateLimits? sendLimits = null, ILineLicenseRepository? licenses = null, TenantLifecycleService? lifecycle = null,
+        IPermissionService? permissions = null)
     {
+        _permissions = permissions;
         _lifecycle = lifecycle ?? new TenantLifecycleService(unitOfWork, time, new PrivacyHasher(PrivacyHashKeys.DevelopmentFallback()));
         _queries = queries;
         _unitOfWork = unitOfWork;
@@ -421,6 +425,38 @@ public class PlatformAdminService : IPlatformAdminService
         var detail = await _queries.GetTenantAsync(tenantId, cancellationToken) ?? throw new TenantNotFoundException();
         return TenantLineResponse.From(detail.Lines.First(l => l.ChannelId == channelId));
     }
+
+    public async Task<IReadOnlyList<TenantUserResponse>> ListTenantUsersAsync(Guid tenantId, CancellationToken cancellationToken = default)
+    {
+        _ = await _queries.GetTenantAsync(tenantId, cancellationToken) ?? throw new TenantNotFoundException();
+        return await Permissions.ListUsersForPlatformAdminAsync(tenantId, cancellationToken);
+    }
+
+    public async Task SetUserPermissionAsync(
+        Guid adminId, Guid tenantId, Guid userId, Permission permission, bool grant, CancellationToken cancellationToken = default)
+    {
+        // Under the company's lock, in one transaction: the permission row and its audit row are written together or not at all.
+        await using var change = await _unitOfWork.BeginAsync(tenantId, cancellationToken) ?? throw new TenantNotFoundException();
+        var changed = grant
+            ? await Permissions.GrantAsPlatformAdminAsync(tenantId, userId, permission, cancellationToken)
+            : await Permissions.RevokeAsPlatformAdminAsync(tenantId, userId, permission, cancellationToken);
+        if (!changed)
+        {
+            return;
+        }
+
+        change.Record(PlatformAuditLog.Record(
+            adminId, grant ? PlatformAuditLog.Actions.UserPermissionGranted : PlatformAuditLog.Actions.UserPermissionRevoked, tenantId,
+            new Dictionary<string, object?>
+            {
+                ["userId"] = userId,
+                ["permission"] = permission.ToString(),
+            }));
+        await change.CommitAsync(cancellationToken);
+    }
+
+    private IPermissionService Permissions
+        => _permissions ?? throw new InvalidOperationException("The administrator's permission management needs the permission service.");
 
     public async Task<PagedResponse<AuditEntryResponse>> ListAuditAsync(AdminAuditQuery query, CancellationToken cancellationToken = default)
     {

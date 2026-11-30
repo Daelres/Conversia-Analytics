@@ -8,7 +8,7 @@ and sets how many lines it may have switched on, according to its commercial agr
 | Role | Belongs to | Signs in at | Can |
 |---|---|---|---|
 | Company user (owner or member) | one company | `POST /api/auth/login` | Everything its permissions allow **inside its company**, while the company is Active. |
-| Platform administrator | no company | `POST /api/admin/auth/login` | List companies, read their business summary, change their status (activate, pause, suspend, cancel, reactivate), delete a cancelled company's data, set their limits (lines, AI, sends), switch a line off, manage the 360dialog line licence inventory, monitor the service with counts only, read the audit trail. **Nothing else**: no conversations, messages, contacts, a company's metrics or users. |
+| Platform administrator | no company | `POST /api/admin/auth/login` | List companies, read their business summary, change their status (activate, pause, suspend, cancel, reactivate), delete a cancelled company's data, set their limits (lines, AI, sends), switch a line off, manage the 360dialog line licence inventory, grant or revoke any permission of a company's users ([Users and permissions](#users-and-permissions)), monitor the service with counts only, read the audit trail. **Nothing else**: no conversations, messages, contacts or a company's metrics; of its users only what managing their permissions needs. |
 
 The two never cross: each has its own token audience and signing key, and a token of one kind is a `401` on the endpoints of the other (see
 [Security model](#security-model)).
@@ -299,6 +299,9 @@ All under `/api/admin`, policy `PlatformAdmin`, Spanish `application/problem+jso
 | PUT | `/api/admin/tenants/{id}/send-rate-limit` | `{perMinute, reason}` (1 to `Messaging:TenantSendRateLimitMaxPerMinute`, or `null` for the default; reason 1 to 200 characters). Above the maximum: `400` naming it. |
 | GET | `/api/admin/tenants/{id}/monitoring` | The company's counts (see [Monitoring](#monitoring)). |
 | POST | `/api/admin/tenants/{id}/channels/{channelId}/deactivate` | Forces a line off. Idempotent. A channel of another company is `404`. |
+| GET | `/api/admin/tenants/{id}/users` | The company's users, owner first: `userId, email, isOwner, permissions` (names of the `Permission` catalog). `404` for an unknown company. See [Users and permissions](#users-and-permissions). |
+| PUT | `/api/admin/tenants/{id}/users/{userId}/permissions/{permission}` | Grants the permission (name, case-insensitive, or number) to that user, whatever anyone holds: `204`, also when already held (nothing written). `404` for a user of another company or an unknown company, `400` for an unknown permission. |
+| DELETE | `/api/admin/tenants/{id}/users/{userId}/permissions/{permission}` | Revokes it, the same rules: `204` also when not held. |
 | GET | `/api/admin/monitoring` | The platform overview and its flags. |
 | GET | `/api/admin/licenses` | Query `status` (`Available`/`Assigned`/`Retired`), `tenantId`, `page`, `pageSize`. Numbers masked. |
 | GET | `/api/admin/licenses/{id}` | One licence (`404` "Licencia no encontrada."). |
@@ -327,7 +330,8 @@ and new values and the time. A database check refuses a row with neither an admi
 `{mode, nightlyHour, intervalHours}`, `reason`), the AI switch also with `previousTermsVersion`, `license.created` (`licenseId`, `number` masked,
 `customerOwned`, `monthlyCostUsd`), `license.assigned` (`licenseId`, `number`, `channelId`), `license.released` (`licenseId`, `number`, `channelId`,
 `lineDeactivated`) and `license.retired` (`licenseId`, `number`), `tenant.assistant_blocked_changed` (`from`, `to`, `reason`) and `platform.assistant_changed`
-(`switch`, `from`, `to`, `reason`; no company). Refused changes and no-ops (same quota, line already off) write nothing. Rows hold ids, statuses, numbers and
+(`switch`, `from`, `to`, `reason`; no company), `user.permission_granted` and `user.permission_revoked` (`userId`, `permission`: ids and the
+catalog name only, never the email). Refused changes and no-ops (same quota, line already off) write nothing. Rows hold ids, statuses, numbers and
 the reason the administrator typed: never a secret, a message or customer data. There is no foreign key on the company, so the trail survives it.
 
 **Personal data and retention.** The reason is free text, so it is the one place a person could type something personal. The status form says so
@@ -335,6 +339,23 @@ the reason the administrator typed: never a secret, a message or customer data. 
 empresa"), never a customer's name, number or message. The trail has no purge: `PlatformAuditLogs` rows are kept for as long as the platform keeps its
 own records, because they are the evidence of who approved or stopped a company. If a reason ever holds personal data, it is corrected in the database
 by hand (the column is the only field of the row a person writes). The schema is unchanged.
+
+## Users and permissions
+
+User decision (2026-11-30, docs/USERS_TENANTS_PERMISSIONS.md, "Who may grant what"): the platform administrator can grant or revoke **any**
+permission of the `Permission` catalog for **any** user of **any** company, whether or not anyone in the company holds it, and every change is
+recorded in the audit trail. There is no permission that makes a company user a platform administrator: that is a separate account
+(`PlatformAdmins`), never a catalog value.
+
+* `GET /api/admin/tenants/{id}/users` lists the users (email, owner flag, permission names); the Web page is `/admin/empresas/{id}/usuarios`.
+* `PUT` / `DELETE /api/admin/tenants/{id}/users/{userId}/permissions/{permission}` change one permission. The change and its audit row are
+  written in one transaction under the company's lock (`ITenantUnitOfWork`); a change that changes nothing (already held, not held) writes
+  neither. A user of another company and an unknown company are `404`; an unknown permission is `400` (the same binder as the company route).
+* The company's own rules (the owner any permission to others; anyone else only what they hold; nobody to themselves) keep applying to the
+  company routes (`/api/users/{userId}/permissions`); they do not bind the administrator, who is not a user of the company.
+* The owner can already do everything in the company; the Web shows "Todos los permisos" for the owner and offers no buttons there (the API
+  still accepts a row for the owner).
+* Effective on the user's next request: permissions are read from the database per request, never from the token.
 
 ## Sandbox mode
 
@@ -402,6 +423,8 @@ the value never sits in the environment) and recreate the `api` service. To rota
   contacts and error messages are never selected. `AdminDtoGuardTests` pins that every admin answer (`*Response` of `DTOs.Admin`) holds
   scalars only and no member named like private content; the licence inventory (`LineLicenses`) is a platform table whose company is data
   (`AssignedTenantId`), not a tenant column.
+  Managing a company's user permissions does not look across companies either: `PermissionService` sets the request's tenant to the company
+  named in the route (`ITenantContext`) and goes through the ordinary tenant-filtered repositories.
   `TenantFilterGuardTests` pins the exact list of source files that call `IgnoreQueryFilters()` and the only two unfiltered tables with a `TenantId`
   (`ErrorLogs`, `PlatformAuditLogs`).
 * **Login.** Uniform `401`; one password verification on every failure path (a decoy hash for unknown/deactivated accounts, built at startup so even
@@ -432,6 +455,7 @@ The Web (`src/Conversia.Web`) has two separate areas. Everything is static serve
 | `/admin/empresas/{id}/eliminar-datos` | administrator | Deleting a cancelled company's data now: what goes and what is kept, the company's name to type and a required reason. |
 | `/admin/empresas/{id}/lineas/{channelId}/desactivar` | administrator | The confirmation of switching a line off. |
 | `/admin/empresas/{id}/sandbox/{activar\|desactivar}` | administrator | The confirmation of switching the internal sandbox mode, with a **required** reason (up to 200 characters). The company page has the card "Modo sandbox" and the listing marks the companies that are in it ([SANDBOX.md](SANDBOX.md)). |
+| `/admin/empresas/{id}/usuarios` | administrator | The company's users and, for each one who is not the owner, every permission with "Conceder" or "Revocar" (one form, antiforgery-protected; the button posts `grant\|revoke:{userId}:{permission}`, checked by the page and again by the API), then back with "Permiso concedido." / "Permiso revocado.". Linked from the company page ("Usuarios y permisos"). |
 | `/admin/auditoria` | administrator | The audit trail in words, newest first, 20 per page, optionally for one company (`empresa`). |
 | `/admin/monitoreo` | administrator | The overview: flags, health, backlogs, deliveries, AI this month, sends by outcome, frequent errors, silent companies, companies with the AI used up. |
 | `/admin/empresas/{id}` (sections) | administrator | Besides the above: "Límites" (each effective limit and whether it is the default, the AI schedule and the next window; AI quota, AI schedule and send limit forms, empty = default), "Inteligencia artificial" (state, accepted terms, usage this month, real and sandbox, the last analysis window's counts and the pending conversations), "Licencias de 360dialog" and "Monitoreo" (counts and the last 14 days). |
@@ -474,7 +498,8 @@ stops the Web, naming the key) and absent when empty.
 
 * **Company user**: its own company only, and only while it is Active (otherwise the page above). The line quota on `/organizacion`.
 * **Administrator**: companies and business facts (status, quota, lines, owner email, registration, last activity, the audit trail). The Web has no page, link or call
-  for conversations, messages, contacts, metrics or users of a company, and the API has no endpoint for them.
+  for conversations, messages, contacts or metrics of a company, and the API has no endpoint for them. Of a company's users it sees the email, the
+  owner flag and the permissions, to manage those permissions.
 
 ## Runbook
 
