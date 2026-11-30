@@ -361,9 +361,18 @@ cross-tenant target is still the same `404`):
   "not authorized" notice on the users page.
 - The platform administrator ("administrador del sistema") is a separate
   account type (`PlatformAdmins`, its own token and API), not a
-  `Permission` value: no company endpoint can grant it. A platform
-  administrator endpoint to change a company's permissions does not
-  exist; it awaits a user decision.
+  `Permission` value: no company endpoint can grant it, and no company
+  user (the owner included) can become one.
+- The platform administrator may grant or revoke **any** permission for
+  **any** user of **any** company, whatever anyone holds (user decision,
+  2026-11-30: "Sí, agregarla"), through its own API
+  (`PUT`/`DELETE /api/admin/tenants/{id}/users/{userId}/permissions/{permission}`,
+  `docs/PLATFORM_ADMIN.md`, "Users and permissions"). The holder and
+  self rules above do not apply to it (it is not a user of the company);
+  the tenant boundary does: a user of another company is `404`. Every
+  change is audited (`user.permission_granted` / `user.permission_revoked`).
+  `PermissionService.GrantAsPlatformAdminAsync` / `RevokeAsPlatformAdminAsync`
+  are that separate entry point; the company routes never reach them.
 
 JWT claims: `sub` (User.Id), `tenant_id` (User.TenantId), `is_owner`.
 Permissions are **not** embedded in the token — they're resolved from

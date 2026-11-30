@@ -237,6 +237,12 @@ public sealed class ApiClient : IApiClient
     public Task<ApiResult<PagedResponse<AuditEntryResponse>>> GetAdminAuditAsync(string token, AdminAuditQuery query, CancellationToken cancellationToken = default)
         => SendAsync<PagedResponse<AuditEntryResponse>>(HttpMethod.Get, "api/admin/audit" + AdminQueryString.Build(query), token, body: null, response => response.Items is not null, cancellationToken);
 
+    public Task<ApiResult<IReadOnlyList<TenantUserResponse>>> GetAdminTenantUsersAsync(string token, Guid id, CancellationToken cancellationToken = default)
+        => SendAsync<IReadOnlyList<TenantUserResponse>>(HttpMethod.Get, $"api/admin/tenants/{id}/users", token, body: null, isUsable: null, cancellationToken);
+
+    public Task<ApiResult<Unit>> SetAdminUserPermissionAsync(string token, Guid id, Guid userId, Permission permission, bool grant, CancellationToken cancellationToken = default)
+        => SendAsync<Unit>(grant ? HttpMethod.Put : HttpMethod.Delete, $"api/admin/tenants/{id}/users/{userId}/permissions/{Uri.EscapeDataString(permission.ToString())}", token, body: null, isUsable: null, cancellationToken);
+
     public Task<ApiResult<PagedResponse<AuditEntryResponse>>> GetAdminTenantLifecycleAsync(string token, Guid id, CancellationToken cancellationToken = default)
         => SendAsync<PagedResponse<AuditEntryResponse>>(HttpMethod.Get, $"api/admin/tenants/{id}/lifecycle?pageSize=50", token, body: null, response => response.Items is not null, cancellationToken);
 

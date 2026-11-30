@@ -1,0 +1,221 @@
+@page "/admin/empresas/{Id:guid}/usuarios"
+@attribute [Authorize(Policy = AuthenticationExtensions.AdminPolicy)]
+@layout AdminLayout
+@using Conversia.Application.DTOs.Admin
+@using Conversia.Domain.Enums
+@using Conversia.Web.Authentication
+@inherits AdminPageBase
+
+<PageTitle>Usuarios y permisos - Administración de Conversia</PageTitle>
+<HeadContent>
+    <meta name="robots" content="noindex" />
+</HeadContent>
+
+@if (CompanyMissing)
+{
+    <CompanyNotFoundView />
+}
+else if (Denied)
+{
+    <ForbiddenView />
+}
+else if (!Redirected)
+{
+    <div class="page" data-page="admin-company-users" data-company-id="@Id">
+        <PageHeader Eyebrow="Empresa" EyebrowIcon="building" Title="Usuarios y permisos" Description="@(_company?.Name)">
+            <a class="btn btn--secondary" href="/admin/empresas/@Id"><Icon Name="arrow-left" />Volver a la empresa</a>
+        </PageHeader>
+
+        @if (NoticeText is { } notice)
+        {
+            <Alert Kind="AlertKind.Success" data-testid="notice-success">@notice</Alert>
+        }
+
+        <ErrorAlert Message="@Message" />
+
+        @* Always rendered, also on the POST that loads nothing: the form handler must exist to receive the post. *@
+        <EditForm Model="Input" FormName="user-permission" OnSubmit="ChangeAsync" method="post" class="form" data-testid="user-permission-form">
+            @if (_users is not null)
+            {
+                <p class="muted" data-testid="users-intro">Puedes conceder o revocar cualquier permiso a cualquier usuario de la empresa, aunque nadie en ella lo tenga. Cada cambio queda en la auditoría.</p>
+
+                @if (_users.Count == 0)
+                {
+                    <p class="muted" data-testid="users-empty">La empresa no tiene usuarios.</p>
+                }
+                else
+                {
+                    <ul class="user-list" aria-label="Usuarios de la empresa">
+                        @foreach (var user in _users)
+                        {
+                            <li class="card user" data-testid="admin-user-row" data-user-id="@user.UserId">
+                                <div class="user__head">
+                                    <Avatar Text="@user.Email" Class="avatar--lg" />
+                                    <div class="user__who">
+                                        <span class="user__email">@user.Email</span>
+                                        @if (user.IsOwner)
+                                        {
+                                            <Chip Tone="ChipTone.Brand" IconName="shield-check" data-testid="owner-badge">Propietario</Chip>
+                                        }
+                                    </div>
+                                </div>
+                                @if (user.IsOwner)
+                                {
+                                    <p class="muted user__all"><Icon Name="check-circle" Class="icon--sm" />Todos los permisos: es la persona propietaria.</p>
+                                }
+                                else
+                                {
+                                    <ul class="perm-list" aria-label="Permisos de @user.Email">
+                                        @foreach (var permission in Permissions)
+                                        {
+                                            var granted = user.Permissions.Contains(permission.ToString());
+                                            <li class="perm" data-testid="admin-permission" data-permission="@permission" data-granted="@(granted ? "true" : "false")">
+                                                <span class="perm__label">@PermissionLabels.For(permission)</span>
+                                                <span class="perm__actions">
+                                                    @if (granted)
+                                                    {
+                                                        <Chip Tone="ChipTone.Success" IconName="check">Concedido</Chip>
+                                                        <button type="submit" name="Input.Change" value="@ChangeValue(false, user.UserId, permission)" data-action="revoke"
+                                                                class="btn btn--sm btn--danger-ghost" aria-label="@($"Revocar: {PermissionLabels.For(permission)} a {user.Email}")">
+                                                            <Icon Name="x" Class="icon--sm" />Revocar
+                                                        </button>
+                                                    }
+                                                    else
+                                                    {
+                                                        <button type="submit" name="Input.Change" value="@ChangeValue(true, user.UserId, permission)" data-action="grant"
+                                                                class="btn btn--sm btn--success-ghost" aria-label="@($"Conceder: {PermissionLabels.For(permission)} a {user.Email}")">
+                                                            <Icon Name="check" Class="icon--sm" />Conceder
+                                                        </button>
+                                                    }
+                                                </span>
+                                            </li>
+                                        }
+                                    </ul>
+                                }
+                            </li>
+                        }
+                    </ul>
+                }
+            }
+        </EditForm>
+    </div>
+}
+
+@code {
+    private const string GrantedNotice = "concedido";
+    private const string RevokedNotice = "revocado";
+    private static readonly Permission[] Permissions = Enum.GetValues<Permission>();
+
+    private TenantDetailResponse? _company;
+    private IReadOnlyList<TenantUserResponse>? _users;
+    private PermissionChangeInput? _input;
+
+    [Parameter]
+    public Guid Id { get; set; }
+
+    [SupplyParameterFromQuery(Name = "aviso")]
+    public string? Notice { get; set; }
+
+    [SupplyParameterFromForm(FormName = "user-permission")]
+    private PermissionChangeInput Input
+    {
+        get => _input ??= new();
+        set => _input = value;
+    }
+
+    // A fixed code across the post/redirect/get: nothing posted is echoed back through the query string.
+    private string? NoticeText => Notice switch
+    {
+        GrantedNotice => "Permiso concedido. Se aplica desde la próxima petición de la persona.",
+        RevokedNotice => "Permiso revocado. Se aplica desde la próxima petición de la persona.",
+        _ => null,
+    };
+
+    private static string ChangeValue(bool grant, Guid userId, Permission permission) => $"{(grant ? "grant" : "revoke")}:{userId}:{permission}";
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!await TryReadTokenAsync())
+        {
+            return;
+        }
+
+        if (!IsPost)
+        {
+            await LoadAsync();
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        var company = await Api.GetAdminTenantAsync(Token!, Id);
+        if (await TryFailAsync(company))
+        {
+            return;
+        }
+
+        var users = await Api.GetAdminTenantUsersAsync(Token!, Id);
+        if (await TryFailAsync(users))
+        {
+            return;
+        }
+
+        _company = company.Value;
+        _users = users.Value;
+    }
+
+    private async Task ChangeAsync()
+    {
+        // The posted value is untrusted: parsed here, and the API stays the authority on the user and the permission.
+        if (!TryParse(Input.Change, out var grant, out var userId, out var permission))
+        {
+            Message = UiMessages.InvalidRequest;
+            SetStatusCode(StatusCodes.Status400BadRequest);
+            await LoadAsync();
+            return;
+        }
+
+        var result = await Api.SetAdminUserPermissionAsync(Token!, Id, userId, permission, grant);
+        if (result.IsSuccess)
+        {
+            RedirectTo($"/admin/empresas/{Id}/usuarios?aviso={(grant ? GrantedNotice : RevokedNotice)}");
+            return;
+        }
+
+        if (result.Status == ApiResultStatus.NotFound)
+        {
+            // The company may still be there: the user is what is missing (gone, or of another company). The list below says which is which.
+            Message = "Ese usuario no está entre los de la empresa.";
+            await LoadAsync();
+            return;
+        }
+
+        await TryFailAsync(result);
+        if (!Redirected && !Denied && !CompanyMissing)
+        {
+            await LoadAsync();
+        }
+    }
+
+    private static bool TryParse(string? value, out bool grant, out Guid userId, out Permission permission)
+    {
+        grant = false;
+        userId = Guid.Empty;
+        permission = default;
+        var parts = value?.Split(':');
+        if (parts is not { Length: 3 } || parts[0] is not ("grant" or "revoke") || !Guid.TryParse(parts[1], out userId)
+            || parts[2].Contains(',') || !Enum.TryParse(parts[2], ignoreCase: false, out permission) || !Enum.IsDefined(permission)
+            || int.TryParse(parts[2], out _))
+        {
+            return false;
+        }
+
+        grant = parts[0] == "grant";
+        return true;
+    }
+
+    public sealed class PermissionChangeInput
+    {
+        public string? Change { get; set; }
+    }
+}

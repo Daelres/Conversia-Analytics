@@ -56,6 +56,8 @@ public class PlatformAuditLog : BaseEntity
         public const string BillingPaymentReviewed = "billing.payment_reviewed";
         public const string TenantAssistantBlockedChanged = "tenant.assistant_blocked_changed";
         public const string PlatformAssistantChanged = "platform.assistant_changed";
+        public const string UserPermissionGranted = "user.permission_granted";
+        public const string UserPermissionRevoked = "user.permission_revoked";
     }
 
     /// <summary>The administrator who made the change; null when the system made it (see <see cref="IsSystem"/>).</summary>

@@ -1,6 +1,8 @@
+using Conversia.API.ModelBinding;
 using Conversia.Application.DTOs;
 using Conversia.Application.DTOs.Admin;
 using Conversia.Application.Interfaces;
+using Conversia.Domain.Enums;
 using Conversia.Infrastructure.Administration;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -9,8 +11,9 @@ namespace Conversia.API.Controllers;
 
 /// <summary>
 /// What the platform administrator does with the companies: approve, pause, suspend, cancel or delete them, set how many lines each may have active, switch a
-/// line off. Business facts only: there is no endpoint here (or anywhere for this role) that returns conversations, messages, contacts,
-/// metrics or a company's users.
+/// line off, manage its users' permissions. Business facts only: there is no endpoint here (or anywhere for this role) that returns
+/// conversations, messages, contacts or metrics; of a company's users it sees only what managing their permissions needs (email, owner flag,
+/// permissions).
 /// </summary>
 [ApiController]
 [Route("api/admin")]
@@ -94,6 +97,33 @@ public class AdminTenantsController : ControllerBase
     [HttpGet("tenants/{id:guid}/lifecycle")]
     public async Task<ActionResult<PagedResponse<AuditEntryResponse>>> ListLifecycle(Guid id, [FromQuery] AdminAuditQuery query, CancellationToken cancellationToken)
         => Ok(await _admin.ListLifecycleAsync(id, query.Page, query.PageSize, cancellationToken));
+
+    /// <summary>The company's users with their permissions and owner flag, owner first. <c>404</c> for an unknown company.</summary>
+    [HttpGet("tenants/{id:guid}/users")]
+    public async Task<ActionResult<IReadOnlyList<TenantUserResponse>>> ListUsers(Guid id, CancellationToken cancellationToken)
+        => Ok(await _admin.ListTenantUsersAsync(id, cancellationToken));
+
+    /// <summary>
+    /// Grants a permission to a user of the company, whatever anyone holds (docs/USERS_TENANTS_PERMISSIONS.md, "Who may grant what"). <c>204</c>,
+    /// also when the user already holds it (nothing is written). <c>404</c> for a user of another company, <c>400</c> for an unknown permission.
+    /// Audited (<c>user.permission_granted</c>).
+    /// </summary>
+    [HttpPut("tenants/{id:guid}/users/{userId:guid}/permissions/{permission}")]
+    public async Task<IActionResult> GrantPermission(
+        Guid id, Guid userId, [FromRoute, ModelBinder(typeof(DefinedPermissionModelBinder))] Permission permission, CancellationToken cancellationToken)
+    {
+        await _admin.SetUserPermissionAsync(AdminId, id, userId, permission, grant: true, cancellationToken);
+        return NoContent();
+    }
+
+    /// <summary>Revokes it: the same rules, <c>204</c> also when the user did not hold it. Audited (<c>user.permission_revoked</c>).</summary>
+    [HttpDelete("tenants/{id:guid}/users/{userId:guid}/permissions/{permission}")]
+    public async Task<IActionResult> RevokePermission(
+        Guid id, Guid userId, [FromRoute, ModelBinder(typeof(DefinedPermissionModelBinder))] Permission permission, CancellationToken cancellationToken)
+    {
+        await _admin.SetUserPermissionAsync(AdminId, id, userId, permission, grant: false, cancellationToken);
+        return NoContent();
+    }
 
     [HttpGet("audit")]
     public async Task<ActionResult<PagedResponse<AuditEntryResponse>>> ListAudit([FromQuery] AdminAuditQuery query, CancellationToken cancellationToken)

@@ -184,6 +184,12 @@ public interface IApiClient
 
     Task<ApiResult<PagedResponse<AuditEntryResponse>>> GetAdminAuditAsync(string token, AdminAuditQuery query, CancellationToken cancellationToken = default);
 
+    /// <summary>The users of a company with their permissions and owner flag (administrator token).</summary>
+    Task<ApiResult<IReadOnlyList<TenantUserResponse>>> GetAdminTenantUsersAsync(string token, Guid id, CancellationToken cancellationToken = default);
+
+    /// <summary>Grants (<paramref name="grant"/> true) or revokes a permission of a user of the company (administrator token); 204 also when nothing changed.</summary>
+    Task<ApiResult<Unit>> SetAdminUserPermissionAsync(string token, Guid id, Guid userId, Permission permission, bool grant, CancellationToken cancellationToken = default);
+
     /// <summary><c>GET /api/admin/tenants/{id}/lifecycle</c>: the company's status changes and data deletion, newest first.</summary>
     Task<ApiResult<PagedResponse<AuditEntryResponse>>> GetAdminTenantLifecycleAsync(string token, Guid id, CancellationToken cancellationToken = default);
 
