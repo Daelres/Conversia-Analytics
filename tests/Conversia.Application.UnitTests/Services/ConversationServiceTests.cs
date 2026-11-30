@@ -110,7 +110,6 @@ public class ConversationServiceTests
         Assert.Equal(advisor.Id, conversation.AdvisorId);
         _conversations.Verify(
             r => r.ChangeOpportunityAsync(conversation.Id, It.IsAny<Action<Conversation, Opportunity>>(), It.IsAny<CancellationToken>()), Times.Once);
-        _conversations.Verify(r => r.GetForUpdateAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]

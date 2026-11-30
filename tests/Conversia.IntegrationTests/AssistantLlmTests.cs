@@ -384,6 +384,15 @@ public class AssistantLlmOptionsTests
     }
 
     [Fact]
+    public void TheLease_MustOutlastOneTimersWorstCase_TypingGenerationAndSend()
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() => AssistantServiceCollectionExtensions.GetValidatedOptions(Config(("Assistant:LeaseSeconds", "60"))));
+        Assert.Contains(AssistantServiceCollectionExtensions.LeaseSecondsKey, ex.Message);
+        Assert.Equal(120, AssistantServiceCollectionExtensions.GetValidatedOptions(Config()).LeaseSeconds); // the defaults (5 + 45 + 30 s) fit
+        Assert.Equal(81, AssistantServiceCollectionExtensions.GetValidatedOptions(Config(("Assistant:LeaseSeconds", "81"))).LeaseSeconds);
+    }
+
+    [Fact]
     public void WithoutTheSetting_ThereIsNoModel()
         => Assert.Null(Validate("Production"));
 

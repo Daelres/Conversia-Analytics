@@ -3,8 +3,9 @@ using System.Globalization;
 namespace Conversia.Web.Services;
 
 /// <summary>
-/// What the conversation page compares while it polls (docs/MESSAGING.md, "Inbox"): the number of messages, the status and whether the 24-hour window is open. The page writes
-/// it when drawn; <c>/conversaciones/{id}/version</c> answers the current one, and the script reloads the chat when they differ.
+/// Fallback version of the conversation page, used only when the API's own version could not be read while drawing it: the number of
+/// messages, the status and whether the 24-hour window is open. Normally the page writes the API's version and <c>/conversaciones/{id}/version</c>
+/// passes it through unchanged (docs/MESSAGING.md, "Inbox"), so assignment and assistant changes refresh the chat too; a fallback page refreshes once.
 /// </summary>
 public static class ConversationVersion
 {

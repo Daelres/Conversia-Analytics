@@ -214,7 +214,7 @@ public static class AssistantServiceCollectionExtensions
             throw new InvalidOperationException($"{TermsVersionKey} must be 1 to {Domain.Entities.AssistantSettings.TermsVersionMaxLength} characters.");
         }
 
-        return new AssistantOptions
+        var options = new AssistantOptions
         {
             TermsVersion = terms?.Trim() ?? defaults.TermsVersion,
             JobEnabled = ConfigurationReader.ReadBool(configuration, JobEnabledKey, defaults.JobEnabled),
@@ -233,6 +233,17 @@ public static class AssistantServiceCollectionExtensions
             ConversationMessagesPerHour = ConfigurationReader.ReadInt(configuration, "Assistant:ConversationMessagesPerHour", defaults.ConversationMessagesPerHour, 1, 100),
             ClarificationLines = ReadClarificationLines(configuration) ?? defaults.ClarificationLines,
         };
+
+        // A claimed timer is typed, generated and sent within its lease (docs/ASSISTANT.md, "Pipeline"); a shorter lease lets another
+        // instance claim it again while this one is still answering, so the answer is thrown away as stale.
+        var worstCase = options.TypingTimeoutSeconds + options.GenerationTimeoutSeconds + options.SendTimeoutSeconds;
+        if (options.LeaseSeconds <= worstCase)
+        {
+            throw new InvalidOperationException(
+                $"{LeaseSecondsKey} ({options.LeaseSeconds} s) must exceed Assistant:TypingTimeoutSeconds + {GenerationTimeoutKey} + Assistant:SendTimeoutSeconds ({worstCase} s): one timer is answered within its lease.");
+        }
+
+        return options;
     }
 
     public const string ClarificationLinesKey = "Assistant:ClarificationLines";

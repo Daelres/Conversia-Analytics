@@ -160,7 +160,7 @@ else if (!Redirected)
             else
             {
                 <div class="feed-head">
-                    <p class="muted" data-testid="feed-count">@MetricsFormat.Whole(_page.TotalCount) @(_page.TotalCount == 1 ? "mensaje" : "mensajes")</p>
+                    <p class="muted" data-testid="feed-count">@CountText(_page.TotalCount)</p>
                     @if (_page.Page == 1 && _page.Items.Count > 0)
                     {
                         <a class="btn btn--ghost btn--sm" href="@Filters.ToUrl(1, seenId: _page.Items[0].Id)" data-testid="mark-seen"><Icon Name="check" Class="icon--sm" />Marcar como vistos</a>
@@ -221,7 +221,7 @@ else if (!Redirected)
                     </ol>
                 }
 
-                <Pager Page="_page.Page" PageSize="MessageFeedFilters.PageSize" Total="_page.TotalCount" TotalText="@($"{MetricsFormat.Whole(_page.TotalCount)} mensajes")"
+                <Pager Page="_page.Page" PageSize="MessageFeedFilters.PageSize" Total="_page.TotalCount" TotalText="@CountText(_page.TotalCount)"
                        UrlFor="page => Filters.ToUrl(page)" />
             }
         }
@@ -229,6 +229,11 @@ else if (!Redirected)
 }
 
 @code {
+    // The API stops counting at RecentMessagesQuery.MaxCountedMessages (docs/WEBHOOKS.md): a total at that limit means "at least that many".
+    private static string CountText(int total) => total >= Conversia.Application.DTOs.Messages.RecentMessagesQuery.MaxCountedMessages
+        ? $"{MetricsFormat.Whole(total)} o más mensajes"
+        : $"{MetricsFormat.Whole(total)} {(total == 1 ? "mensaje" : "mensajes")}";
+
     private PagedResponse<RecentMessageItem>? _page;
     private MessagesSummaryResponse? _summary;
     private HashSet<Guid> _newIds = [];

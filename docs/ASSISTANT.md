@@ -270,7 +270,7 @@ answered and the conversations pending review: `/admin/asistente` and `/admin/em
 | `Assistant:TermsVersion` | `asistente-2026-11` | The terms an owner accepts; a new version makes owners accept again to switch it on |
 | `Assistant:JobEnabled` | `true` | Off in the test hosts |
 | `Assistant:PollSeconds` | 2 | 1 to 60 |
-| `Assistant:LeaseSeconds` | 120 | 30 to 3600 |
+| `Assistant:LeaseSeconds` | 120 | 30 to 3600; must exceed `TypingTimeoutSeconds` + `GenerationTimeoutSeconds` + `SendTimeoutSeconds` (startup fails otherwise) |
 | `Assistant:BatchSize` | 20 | 1 to 500; a round claims at most `MaxParallel` of them |
 | `Assistant:GenerationTimeoutSeconds` | 45 | 5 to 300 |
 | `Assistant:ContextMessages` | 30 | 5 to 100 |

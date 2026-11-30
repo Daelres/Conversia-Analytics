@@ -42,11 +42,9 @@ public interface IConversationRepository
     /// <summary>Persists a new conversation together with its opportunity.</summary>
     Task AddAsync(Conversation conversation, Opportunity opportunity, CancellationToken cancellationToken = default);
 
-    /// <summary>Persists the changes made to a conversation loaded through <see cref="FindOpenAsync"/> or <see cref="GetForUpdateAsync"/>.</summary>
+    /// <summary>Persists the changes made to a conversation loaded through <see cref="FindOpenAsync"/>.</summary>
     Task UpdateAsync(Conversation conversation, CancellationToken cancellationToken = default);
 
-    /// <summary>Tracked lookup by id for the load-modify-<see cref="UpdateAsync"/> path. Another tenant's conversation is indistinguishable from a missing one (null).</summary>
-    Task<Conversation?> GetForUpdateAsync(Guid id, CancellationToken cancellationToken = default);
 
     /// <summary>Untracked, read-only lookup: it locks nothing. Another tenant's conversation is indistinguishable from a missing one (null).</summary>
     Task<Conversation?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);

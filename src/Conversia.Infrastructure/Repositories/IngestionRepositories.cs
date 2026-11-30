@@ -100,9 +100,6 @@ public class ConversationRepository(ApplicationDbContext dbContext, MessageSendi
     public Task UpdateAsync(Conversation conversation, CancellationToken cancellationToken = default)
         => dbContext.SaveChangesAsync(cancellationToken);
 
-    public Task<Conversation?> GetForUpdateAsync(Guid id, CancellationToken cancellationToken = default)
-        => dbContext.Conversations.FirstOrDefaultAsync(c => c.Id == id, cancellationToken);
-
     public Task<Conversation?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
         => dbContext.Conversations.AsNoTracking().FirstOrDefaultAsync(c => c.Id == id, cancellationToken);
 

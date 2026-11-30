@@ -38,6 +38,19 @@ public class MessagesPageTests
     }
 
     [Fact]
+    public async Task A_total_at_the_counting_limit_reads_as_at_least_that_many_messages()
+    {
+        using var capped = MessagesHarness.Create(configure: stub => stub.Total = Conversia.Application.DTOs.Messages.RecentMessagesQuery.MaxCountedMessages);
+        using var exact = MessagesHarness.Create(configure: stub => stub.Total = 60);
+
+        var cappedPage = (await capped.OpenAsync("/mensajes")).ShouldBe(HttpStatusCode.OK);
+        var exactPage = (await exact.OpenAsync("/mensajes")).ShouldBe(HttpStatusCode.OK);
+
+        Assert.Equal("10.000 o más mensajes", cappedPage.Document.QuerySelector("[data-testid=feed-count]")!.Plain().Trim());
+        Assert.Equal("60 mensajes", exactPage.Document.QuerySelector("[data-testid=feed-count]")!.Plain().Trim());
+    }
+
+    [Fact]
     public async Task A_message_without_text_says_what_it_is_instead_of_an_empty_line()
     {
         using var harness = MessagesHarness.Create();
