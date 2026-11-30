@@ -18,12 +18,13 @@ public class AuthController : ControllerBase
     }
 
     [HttpPost("register-tenant")]
+    [EnableRateLimiting(RegistrationRateLimitingExtensions.PolicyName)]
     public async Task<ActionResult<AuthResponse>> RegisterTenant(
         RegisterTenantRequest request,
         CancellationToken cancellationToken)
     {
-        // Duplicate-email -> 409 and validation -> 400 are handled by
-        // Role C's service logic / global exception middleware. This action
+        // Duplicate-email -> 409 (with a message that does not say the email exists) and validation -> 400 are handled by
+        // the service logic / global exception middleware. This action
         // deliberately does not catch anything itself — see docs/WORKFLOW.md.
         var response = await _authService.RegisterTenantAsync(request, cancellationToken);
         return StatusCode(StatusCodes.Status201Created, response);

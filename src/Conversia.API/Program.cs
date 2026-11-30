@@ -1,4 +1,5 @@
 using System.Text;
+using Conversia.API.Authorization;
 using Conversia.API.Configuration;
 using Conversia.API.Localization;
 using Conversia.API.Middleware;
@@ -32,6 +33,8 @@ builder.Services.AddHttpContextAccessor();
 
 builder.Services.AddLoginRateLimiting(builder.Configuration);
 builder.Services.AddAdminLoginRateLimiting(builder.Configuration);
+builder.Services.AddRegistrationRateLimiting(builder.Configuration);
+builder.Services.AddWebClientAddress(builder.Configuration);
 builder.Services.AddErrorLogging(builder.Configuration);
 builder.Services.AddWebhookIngestion(builder.Configuration);
 builder.Services.AddConversations(builder.Configuration);
@@ -58,6 +61,9 @@ builder.Services.AddScoped<IAdvisorRepository, AdvisorRepository>();
 builder.Services.AddScoped<IWhatsAppChannelRepository, WhatsAppChannelRepository>();
 builder.Services.AddScoped<IPasswordHasherService, PasswordHasherService>();
 builder.Services.AddScoped<IJwtTokenService, JwtTokenService>();
+// Per-account brake of the companies' sign-in (the per-address limit cannot stop a guesser who changes address); its own state, apart
+// from the administrator's.
+builder.Services.AddSingleton<ITenantLoginThrottle, TenantLoginThrottle>();
 builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<IPermissionService, PermissionService>();
 builder.Services.AddScoped<IUserManagementService, UserManagementService>();
@@ -81,7 +87,7 @@ builder.Services.AddScoped<IPlatformAdminRepository, PlatformAdminRepository>();
 builder.Services.AddScoped<IPlatformAdminQueries, PlatformAdminQueries>();
 builder.Services.AddScoped<ITenantUnitOfWork, TenantUnitOfWork>();
 builder.Services.AddScoped<IPlatformAdminTokenService, PlatformAdminTokenService>();
-// Built now, not on the first unknown email: every failed administrator sign-in must cost the same (see AdminLoginDecoy).
+// Built now, not on the first unknown email: every failed sign-in (administrator or company user) must cost the same (see AdminLoginDecoy).
 builder.Services.AddSingleton(AdminLoginDecoy.Create(new PasswordHasherService()));
 builder.Services.AddSingleton<IAdminLoginThrottle, AdminLoginThrottle>();
 builder.Services.AddScoped<IPlatformAdminAuthService, PlatformAdminAuthService>();
@@ -157,6 +163,8 @@ app.UseSpanishCulture();
 
 // Before everything that reads the client address (the rate limiters); does nothing unless proxies are configured.
 app.UseOptionalForwardedHeaders();
+// Then the browser's address the Web vouches for on its sign-in calls (only with the shared key; see WebClientAddress).
+app.UseWebClientAddress();
 
 // Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())
@@ -172,6 +180,8 @@ app.UseHttpsRedirection();
 app.UseAuthentication();
 app.UseRateLimiter();
 app.UseMiddleware<ActiveTenantMiddleware>();
+// Before authorization: a token that claims ownership is checked against the user's record (see OwnerFlagMiddleware).
+app.UseMiddleware<OwnerFlagMiddleware>();
 app.UseAuthorization();
 
 // Anonymous and minimal on purpose: the status word only (Healthy, Degraded or Unhealthy), nothing about tenants, events or errors.

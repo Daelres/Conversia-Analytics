@@ -275,11 +275,12 @@ public class LoginRateLimitTests
     [Fact]
     public async Task OtherEndpoints_AreNotRateLimitedByThisFeature()
     {
-        // More calls than the login budget, all from one address, none of them logins.
+        // As many calls as the login budget, all from one address, none of them logins. Registration has a budget of its own of the same
+        // size (RegisterTenantRateLimitTests), so it is used up to its limit, not past it.
         var ip = TestClientIp.Next();
         using var client = ClientFrom(ip);
         TenantSession? session = null;
-        for (var i = 0; i < PermitLimit + 2; i++)
+        for (var i = 0; i < PermitLimit; i++)
         {
             session = await RegisterTenantSessionAsync(client, "unlimited-registration");
         }

@@ -12,6 +12,9 @@ public static class UiMessages
     public const string NotAuthorized = "No tienes permiso para hacer eso.";
     public const string InvalidCredentials = "Correo o contraseña incorrectos.";
     public const string EmailTaken = "Ese correo ya está registrado.";
+
+    /// <summary>Registration with a taken email: does not say that the email exists (the API answers the same words).</summary>
+    public const string RegistrationRefused = "No se pudo completar el registro con esos datos. Si ya tienes una cuenta, inicia sesión.";
     public const string UserNotFound = "Usuario no encontrado.";
     public const string InvalidRequest = "La solicitud no es válida.";
     public const string NotFound = "No encontramos lo que buscas.";

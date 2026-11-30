@@ -186,12 +186,21 @@ Two anonymous endpoints, both in `Conversia.API`, `Controllers/AuthController.cs
   `IsOwner = true`. Request: `{ tenantName, email, password }`.
   Response: `201` with the issued JWT (the owner is logged in
   immediately — no separate login round-trip after registering).
-  The password must follow the password policy below.
+  The password must follow the password policy below. Rate limited per
+  client address (see "Login rate limiting"). An email that is already
+  taken answers `409` with a message that does not say the email exists
+  ("No se pudo completar el registro con esos datos. Si ya tienes una
+  cuenta, inicia sesión."); the password is hashed before the email is
+  looked up so the timing does not tell either. The status itself still
+  tells a taken email from a free one: hiding that needs an
+  email-verification step, a product decision not taken yet.
 - `POST /api/auth/login` — `{ email, password }` -> validates the
   hash with `PasswordHasher<User>.VerifyHashedPassword`, issues a JWT
   on success (`200`, same `AuthResponse` as registration: `token`,
   `userId`, `tenantId`, `isOwner`; the token is valid for 8 hours). Wrong email or wrong password both return the same
-  `401` with a generic message — never reveal which one was wrong.
+  `401` with a generic message — never reveal which one was wrong. An
+  unknown email is verified against a decoy hash (`AdminLoginDecoy`,
+  built at startup), so it takes as long as a wrong password.
 
 Password policy (`register-tenant` only, enforced by
 `[StrongPassword]` on `RegisterTenantRequest`): 12–128 characters with
@@ -213,15 +222,44 @@ environment variable.
 
 ## Login rate limiting
 
-`POST /api/auth/login` (only) is protected against brute force by
+`POST /api/auth/login` is protected against brute force by
 ASP.NET Core's built-in rate limiter: a fixed window per client IP
 (`HttpContext.Connection.RemoteIpAddress`), no queueing. Every login
 request counts, successful or not, even with a malformed body: the
 limiter runs before model binding and authentication, so a throttled
 request never reaches the login logic or the database. Different IPs
-have independent budgets; `register-tenant` and `/api/users/*` are not
-limited. A request with no resolvable remote address shares a single
+have independent budgets; `/api/users/*` is not limited.
+`POST /api/auth/register-tenant` has the same limit
+(`RateLimiting:Login`) with a budget of its own per client IP
+(`RegistrationRateLimitingExtensions`), so registrations never spend
+login budget and the other way round. A request with no resolvable remote address shares a single
 "unknown client" budget instead of bypassing the limit.
+
+**Per account.** The per-address limit cannot stop a guesser who
+changes address, so each account also has a brake
+(`ITenantLoginThrottle`, the same `LoginThrottle` rules as the platform
+administrator's, with a state of its own): after 5 failed logins on one
+email (counted while it keeps failing, forgotten after 15 minutes
+without a failure) every further attempt waits 30 s, doubling per
+failure up to 15 minutes, and is answered `429` with `Retry-After`
+before the account is looked up, even with the right password. It is
+keyed by the normalized email whether or not a user has it, so it does
+not tell which emails exist. A successful login clears the count. In
+memory: per API instance, gone on restart.
+
+**Sign-ins through the Web.** The Web calls the API from its own
+server, so without help every sign-in through the Web would share the
+Web's address and one budget. With the shared key configured on both
+sides (`RateLimiting:WebClientAddressKey` on the API,
+`Api:ClientAddressKey` on the Web, the same secret of at least 32
+characters) the Web adds the browser's address
+(`X-Conversia-Client-Address`) and the key (`X-Conversia-Web-Key`) to
+its login, registration and administrator-login calls, and only to
+those. The API checks the key in constant time (both sides hashed) and
+only then takes that address as the client's, after the forwarded
+headers and before the rate limiters. No key configured, a wrong key or
+an unparsable address: the headers are ignored. Both headers are removed
+from every request; the key is never logged.
 
 Once an IP has used its budget, further logins in the window get `429`
 as `application/problem+json` with a whole-second `Retry-After` (>= 1,
@@ -277,13 +315,13 @@ the target is resolved, so a caller without the required permission gets
   caller's `sub`.
 - `POST /api/users/{userId}/permissions` — requires `UsersManage`.
   Body `{ permission }` (a `Permission` value). Grants one permission to
-  a user of the caller's tenant: `204`. Granting a permission the target
+  a user of the caller's tenant, within "Who may grant what" below: `204`. Granting a permission the target
   already holds is an idempotent `204` (the unique index decides under
   concurrency). A target that does not exist or is in another tenant is
   `404`; an undefined permission is `400`.
 - `DELETE /api/users/{userId}/permissions/{permission}` — requires
   `UsersManage`. Revokes one
-  permission, effective on the target's next request. `{permission}`
+  permission (within "Who may grant what" below), effective on the target's next request. `{permission}`
   is a `Permission` name (case-insensitive) or its number. The
   target lookup is tenant-scoped, then a single set-based `DELETE`
   removes the row. Revoking a permission the target does not hold is
@@ -293,6 +331,33 @@ the target is resolved, so a caller without the required permission gets
   (`0`, `999`, `-1`, `NotAPermission`, and any comma list such as
   `UsersView,UsersManage` or `1,2`, which is never combined as flags) is
   a `400`.
+
+### Who may grant what
+
+User decision (verbatim): "para el tema de los permisos ten en cuenta que los administradores del sistema en general, y los dueños de negocio si podrían asignarle cualquier permiso a los demás, sin importar que no lo tengan habilitado. (Para el caso de los dueños, nunca podran asignarse a si mismos el permiso de administradores del sistema, ete si se encontraría reservado)". Accepted proposal for everyone else: a non-owner can only grant permissions they hold, and nobody grants permissions to themselves.
+
+Enforced by `PermissionService` after the target check (so a missing or
+cross-tenant target is still the same `404`):
+
+- The owner (`IsOwner`, read from the database) may grant or revoke any
+  permission for any **other** user of the company, even a permission
+  nobody holds explicitly.
+- A user who is not the owner may grant or revoke only the permissions
+  they hold themselves (besides `UsersManage`, which the endpoint
+  requires).
+- Nobody grants a permission to themselves, the owner included.
+  Revoking one's own permission is allowed (a non-owner can only revoke
+  what they hold anyway).
+- Refusals are `403` `application/problem+json` with the title "Cambio
+  de permiso no permitido" and the `code` extension
+  `permission_self_grant` or `permission_not_held`
+  (`PermissionChangeForbiddenException`). The Web shows its usual
+  "not authorized" notice on the users page.
+- The platform administrator ("administrador del sistema") is a separate
+  account type (`PlatformAdmins`, its own token and API), not a
+  `Permission` value: no company endpoint can grant it. A platform
+  administrator endpoint to change a company's permissions does not
+  exist; it awaits a user decision.
 
 JWT claims: `sub` (User.Id), `tenant_id` (User.TenantId), `is_owner`.
 Permissions are **not** embedded in the token — they're resolved from
@@ -337,7 +402,15 @@ enforced with `[Authorize(Policy = "...")]` on controller actions.
 
 `PermissionAuthorizationHandler` (`Infrastructure/Authorization/`):
 1. If the current user's `is_owner` claim is `true`, succeed
-   immediately (an owner administers their own tenant fully).
+   immediately (an owner administers their own tenant fully). The claim
+   is not trusted from the token alone: `OwnerFlagMiddleware`
+   (`API/Authorization/`, after authentication, before authorization)
+   checks a token that claims ownership against the user's record on
+   every request and replaces the claim with `false` when the record is
+   no longer an owner (or is gone). An owner whose ownership is taken
+   away therefore loses the owner's powers on the next request, in the
+   permission policies and in the owner-only endpoints, without a new
+   login. A token that does not claim ownership is not looked up.
 2. Otherwise, look up whether `UserPermissions` contains a row for
    this user and the required permission (scoped to the user's own
    tenant via the global query filter — see below). Succeed or fail
@@ -357,10 +430,11 @@ by a request.
 Every input this system accepts must lead to a controlled, defined
 outcome — never an unhandled exception:
 
-- Duplicate email on `register-tenant` -> `409 Conflict`, generic
-  "email already registered" message.
-- Duplicate email on `POST /api/users` -> the same `409` and message,
-  even when the email belongs to another tenant.
+- Duplicate email on `register-tenant` -> `409 Conflict` with a
+  message that does not say the email exists.
+- Duplicate email on `POST /api/users` -> `409` with the generic
+  "email already registered" message, even when the email belongs to
+  another tenant (an authenticated `UsersManage` action).
 - Granting or revoking for a nonexistent or cross-tenant `userId` -> an
   identical `404` (`UserNotFoundException`); an undefined `{permission}`
   on revoke -> `400` with an error under `permission`.
@@ -373,7 +447,15 @@ outcome — never an unhandled exception:
   within `WindowSeconds` -> `429 Too Many Requests` (problem+json,
   `Retry-After`); invalid `RateLimiting:Login` values fail at startup.
 - Login with unknown email or wrong password -> `401 Unauthorized`,
-  identical generic message for both cases.
+  identical generic message for both cases (and the same cost: the
+  decoy hash).
+- More than 5 failed logins on one email -> `429` with `Retry-After`
+  until the account's wait is over, the same for unknown emails.
+- More than `RateLimiting:Login:PermitLimit` registrations from one IP
+  within `WindowSeconds` -> `429` (its own budget).
+- Granting to oneself, or a non-owner granting or revoking a permission
+  they do not hold -> `403` with `code` `permission_self_grant` /
+  `permission_not_held`.
 - Every error response produced by the middleware (`409`, `401`, `404`,
   `400` domain errors, `500`) and the automatic validation `400` is
   `application/problem+json`.

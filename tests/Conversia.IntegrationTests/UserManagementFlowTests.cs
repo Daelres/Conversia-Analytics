@@ -63,6 +63,7 @@ public class UserManagementFlowTests
         Assert.Equal(HttpStatusCode.Created, managerResponse.StatusCode);
         var manager = (await managerResponse.Content.ReadFromJsonAsync<UserSummaryResponse>())!;
         await GrantAsync(ownerClient, manager.UserId, Permission.UsersManage);
+        await GrantAsync(ownerClient, manager.UserId, Permission.UsersView); // a non-owner grants only what they hold
         using var managerClient = AuthorizedClient(_factory, await LoginAsync(_client, managerEmail));
 
         var staffEmail = UniqueEmail("staff");

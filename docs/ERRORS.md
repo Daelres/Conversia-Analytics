@@ -16,7 +16,7 @@ Never registered, never answered with a code:
 
 | Case | Answer | Why |
 |---|---|---|
-| Known application exceptions (duplicate e-mail or branch name, not found, invalid credentials, domain rules) | their own `4xx` | They are the system working as designed. |
+| Known application exceptions (duplicate e-mail or branch name, not found, invalid credentials, a throttled login, a permission change the caller may not make (`403` with `code` `permission_self_grant` / `permission_not_held`), domain rules) | their own `4xx` | They are the system working as designed. |
 | Validation and model-binding problems, unknown routes, `401`, `403`, `429` | their own `4xx` | Same. |
 | The client went away (`OperationCanceledException` while `RequestAborted` is cancelled) | no body, status `499` | Nobody to answer, nothing broken. |
 | `BadHttpRequestException` (malformed, too slow, too big request) | its own `400`/`408`/`413` as Spanish `problem+json` | The caller's doing, not a defect. |
