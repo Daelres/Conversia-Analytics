@@ -516,7 +516,7 @@ a company that is not Active is sent to its pending page):
   JavaScript). **Marcar como vistos** (`?visto=<message id>`) flags the messages that arrive after it with "Nuevo", and the refresh keeps the mark.
   The total above the list (and the pager) counts **at most 10,000 messages** (`RecentMessagesQuery.MaxCountedMessages`): a company with more gets
   exactly 10,000 and the pages beyond them come back empty, so no page counts every message of the company. The last delivery per line reads the
-  index `IX_WebhookEvents_ChannelId_ReceivedAt` (one backward step per line, not every delivery).
+  index `IX_WebhookEvents_ChannelId_TenantId_ReceivedAt` (one backward step per line, not every delivery).
 * **`/mensajes/eventos` ("Entregas del webhook")**: every delivery the lines received, including those that stored nothing: arrival time, line, status
   (Pendiente/Procesada/Fallida), outcome, messages stored, skipped and delivery receipts, attempts and the sanitized last error (secrets redacted, long
   numbers masked). A legend on the page explains each outcome. If your message is not in `/mensajes` but its delivery is here, the outcome says why

@@ -6,7 +6,8 @@ namespace Conversia.IntegrationTests;
 
 /// <summary>
 /// The per-account brake of <c>POST /api/auth/login</c>: after <see cref="Conversia.Application.Services.LoginThrottle.Threshold"/> failures
-/// on one account the account waits, whichever addresses the guesses come from; other accounts are unaffected.
+/// on one account from one address that address waits for that account (the owner still signs in from elsewhere); after
+/// <see cref="Conversia.Application.Services.LoginThrottle.AccountWideThreshold"/> failures from any addresses the whole account waits; other accounts are unaffected.
 /// </summary>
 [Collection(nameof(IntegrationTestCollection))]
 public class TenantLoginThrottleTests
@@ -19,11 +20,30 @@ public class TenantLoginThrottleTests
     }
 
     [Fact]
+    public async Task TooManyWrongPasswordsFromOneAddress_ThrottleThatAddress_ButTheOwnerStillSignsInFromAnother()
+    {
+        var email = await RegisterUserAsync(_factory);
+        using var attacker = NewClient(_factory);
+        for (var i = 0; i < Conversia.Application.Services.LoginThrottle.Threshold; i++)
+        {
+            using var wrong = await LoginAs(attacker, email, "Wrong-Password-123");
+            Assert.Equal(HttpStatusCode.Unauthorized, wrong.StatusCode);
+        }
+
+        using var blocked = await LoginAs(attacker, email);
+        using var owner = NewClient(_factory);
+        using var ok = await LoginAs(owner, email);
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, blocked.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
+    }
+
+    [Fact]
     public async Task TooManyWrongPasswordsOnOneAccount_FromChangingAddresses_ThrottleThatAccount_EvenWithTheRightPassword()
     {
         var email = await RegisterUserAsync(_factory);
 
-        for (var i = 0; i < Conversia.Application.Services.LoginThrottle.Threshold; i++)
+        for (var i = 0; i < Conversia.Application.Services.LoginThrottle.AccountWideThreshold; i++)
         {
             using var client = NewClient(_factory);
             using var wrong = await LoginAs(client, email, "Wrong-Password-123");
@@ -45,7 +65,7 @@ public class TenantLoginThrottleTests
     {
         var email = UniqueEmail("nobody");
 
-        for (var i = 0; i < Conversia.Application.Services.LoginThrottle.Threshold; i++)
+        for (var i = 0; i < Conversia.Application.Services.LoginThrottle.AccountWideThreshold; i++)
         {
             using var client = NewClient(_factory);
             using var wrong = await LoginAs(client, email, "Wrong-Password-123");

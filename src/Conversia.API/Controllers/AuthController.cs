@@ -36,7 +36,8 @@ public class AuthController : ControllerBase
         LoginRequest request,
         CancellationToken cancellationToken)
     {
-        var response = await _authService.LoginAsync(request, cancellationToken);
+        // The real client address (the Web forwards it, docs/USERS_TENANTS_PERMISSIONS.md): one address that keeps failing cannot lock the owner out.
+        var response = await _authService.LoginAsync(request, ClientPartition.Of(HttpContext), cancellationToken);
         return Ok(response);
     }
 }

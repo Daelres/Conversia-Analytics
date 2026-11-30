@@ -71,10 +71,13 @@ public class AuthService : IAuthService
         };
     }
 
-    public async Task<AuthResponse> LoginAsync(LoginRequest request, CancellationToken cancellationToken = default)
+    public Task<AuthResponse> LoginAsync(LoginRequest request, CancellationToken cancellationToken = default)
+        => LoginAsync(request, null, cancellationToken);
+
+    public async Task<AuthResponse> LoginAsync(LoginRequest request, string? clientAddress, CancellationToken cancellationToken = default)
     {
         // An account that failed too often is refused before anything else is looked at, known or not: the answer is the same for every email.
-        if (_throttle.RetryAfter(request.Email) is { } wait)
+        if (_throttle.RetryAfter(request.Email, clientAddress) is { } wait)
         {
             throw new LoginThrottledException(wait);
         }
@@ -86,11 +89,11 @@ public class AuthService : IAuthService
         var verified = _passwordHasherService.VerifyPassword(user?.PasswordHash ?? _decoy.Hash, request.Password);
         if (user is null || !verified)
         {
-            _throttle.RecordFailure(request.Email);
+            _throttle.RecordFailure(request.Email, clientAddress);
             throw new InvalidCredentialsException();
         }
 
-        _throttle.Reset(request.Email);
+        _throttle.Reset(request.Email, clientAddress);
 
         var token = _jwtTokenService.GenerateToken(user.Id, user.TenantId, user.IsOwner);
 

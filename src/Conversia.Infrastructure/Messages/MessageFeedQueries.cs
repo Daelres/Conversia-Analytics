@@ -114,7 +114,7 @@ public sealed class MessageFeedQueries(ApplicationDbContext db) : IMessageFeedQu
                 DisplayPhoneNumber = ch.DisplayPhoneNumber,
                 IsActive = ch.IsActive,
                 BranchName = db.Branches.Where(b => b.Id == ch.BranchId).Select(b => b.Name).FirstOrDefault(),
-                // ORDER BY ... LIMIT 1 per line: one backward step on IX_WebhookEvents_ChannelId_ReceivedAt, never every delivery of the line.
+                // ORDER BY ... LIMIT 1 per line: one backward step on IX_WebhookEvents_ChannelId_TenantId_ReceivedAt, never every delivery of the line.
                 LastDeliveryAt = db.WebhookEvents.Where(e => e.ChannelId == ch.Id)
                     .OrderByDescending(e => e.ReceivedAt).Select(e => (DateTime?)e.ReceivedAt).FirstOrDefault(),
             })

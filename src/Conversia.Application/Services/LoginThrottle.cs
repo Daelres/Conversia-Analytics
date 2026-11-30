@@ -2,14 +2,18 @@ namespace Conversia.Application.Services;
 
 /// <summary>
 /// In-memory per-account login brake shared by <see cref="AdminLoginThrottle"/> and <see cref="TenantLoginThrottle"/> (each a singleton
-/// with its own state, so a flood against one kind of account never locks out the other): after <see cref="Threshold"/> failures on an account (counted while the account keeps failing;
-/// they are forgotten after <see cref="Window"/> without a failure) every further failure doubles the wait, from <see cref="BaseDelay"/> up to
-/// <see cref="MaxDelay"/>. Memory is bounded: at most <see cref="MaxAccounts"/> accounts are tracked, expired ones go first and then the
-/// one that failed longest ago.
+/// with its own state, so a flood against one kind of account never locks out the other). Without a client address, after
+/// <see cref="Threshold"/> failures on an account every further failure doubles the wait, from <see cref="BaseDelay"/> up to <see cref="MaxDelay"/>.
+/// With the client's address the brake is two-level, so a stranger who knows an email cannot keep its owner out: <see cref="Threshold"/>
+/// failures lock that account for that address only, and <see cref="AccountWideThreshold"/> failures from any addresses lock the whole
+/// account (a guesser who changes address). Failures are forgotten after <see cref="Window"/> without one. Memory is bounded: at most
+/// <see cref="MaxAccounts"/> keys are tracked; expired ones go first, then the unlocked one that failed longest ago, and a locked key is
+/// never evicted (when every key is locked a new one is not tracked).
 /// </summary>
 public abstract class LoginThrottle
 {
     public const int Threshold = 5;
+    public const int AccountWideThreshold = 20;
     public const int MaxAccounts = 10_000;
     public const int MaxKeyLength = 256;
 
@@ -38,69 +42,112 @@ public abstract class LoginThrottle
         }
     }
 
-    public TimeSpan? RetryAfter(string email)
+    public TimeSpan? RetryAfter(string email) => RetryAfter(email, null);
+
+    /// <summary>The wait before <paramref name="email"/> may be tried again from <paramref name="clientAddress"/> (null: the account as a whole).</summary>
+    public TimeSpan? RetryAfter(string email, string? clientAddress)
     {
-        var key = KeyOf(email);
         var now = _time.GetUtcNow().UtcDateTime;
         lock (_gate)
         {
-            if (!_entries.TryGetValue(key, out var entry))
+            TimeSpan? wait = null;
+            foreach (var (key, _) in KeysOf(email, clientAddress))
             {
-                return null;
+                if (!_entries.TryGetValue(key, out var entry))
+                {
+                    continue;
+                }
+
+                if (IsExpired(entry, now))
+                {
+                    _entries.Remove(key);
+                    continue;
+                }
+
+                if (entry.LockedUntil > now && (wait is null || entry.LockedUntil - now > wait))
+                {
+                    wait = entry.LockedUntil - now;
+                }
             }
 
-            if (IsExpired(entry, now))
-            {
-                _entries.Remove(key);
-                return null;
-            }
-
-            return entry.LockedUntil > now ? entry.LockedUntil - now : null;
+            return wait;
         }
     }
 
-    public void RecordFailure(string email)
+    public void RecordFailure(string email) => RecordFailure(email, null);
+
+    public void RecordFailure(string email, string? clientAddress)
     {
-        var key = KeyOf(email);
         var now = _time.GetUtcNow().UtcDateTime;
         lock (_gate)
         {
-            if (_entries.TryGetValue(key, out var entry) && IsExpired(entry, now))
+            foreach (var (key, threshold) in KeysOf(email, clientAddress))
             {
-                _entries.Remove(key);
-                entry = null;
-            }
+                if (_entries.TryGetValue(key, out var entry) && IsExpired(entry, now))
+                {
+                    _entries.Remove(key);
+                    entry = null;
+                }
 
-            if (entry is null)
-            {
-                MakeRoom(now);
-                entry = new Entry();
-                _entries[key] = entry;
-            }
+                if (entry is null)
+                {
+                    if (!MakeRoom(now))
+                    {
+                        continue; // every tracked key is locked: never evict one to track a new key
+                    }
 
-            entry.Failures++;
-            entry.LastFailureAt = now;
-            if (entry.Failures >= Threshold)
-            {
-                entry.LockedUntil = now + DelayFor(entry.Failures);
+                    entry = new Entry();
+                    _entries[key] = entry;
+                }
+
+                entry.Failures++;
+                entry.LastFailureAt = now;
+                if (entry.Failures >= threshold)
+                {
+                    entry.LockedUntil = now + DelayFor(entry.Failures, threshold);
+                }
             }
         }
     }
 
-    public void Reset(string email)
+    public void Reset(string email) => Reset(email, null);
+
+    /// <summary>A successful sign-in clears the account's failures and those of the address it came from.</summary>
+    public void Reset(string email, string? clientAddress)
     {
         lock (_gate)
         {
-            _entries.Remove(KeyOf(email));
+            foreach (var (key, _) in KeysOf(email, clientAddress))
+            {
+                _entries.Remove(key);
+            }
         }
     }
 
     /// <summary>The wait after the <paramref name="failures"/>-th failure: the base delay doubled for each failure past the threshold, capped.</summary>
-    public static TimeSpan DelayFor(int failures)
+    public static TimeSpan DelayFor(int failures) => DelayFor(failures, Threshold);
+
+    /// <summary>The wait after the <paramref name="failures"/>-th failure on a key locked at <paramref name="threshold"/>.</summary>
+    public static TimeSpan DelayFor(int failures, int threshold)
     {
-        var doublings = Math.Clamp(failures - Threshold, 0, 30);
+        var doublings = Math.Clamp(failures - threshold, 0, 30);
         var seconds = BaseDelay.TotalSeconds * Math.Pow(2, doublings);
         return seconds >= MaxDelay.TotalSeconds ? MaxDelay : TimeSpan.FromSeconds(seconds);
+    }
+
+    // Without an address: the account key alone, locked at Threshold (the administrator's sign-in). With one: the account and address
+    // key at Threshold, and the account key at AccountWideThreshold.
+    private static IEnumerable<(string Key, int Threshold)> KeysOf(string email, string? clientAddress)
+    {
+        var account = KeyOf(email);
+        if (string.IsNullOrEmpty(clientAddress))
+        {
+            yield return (account, Threshold);
+            yield break;
+        }
+
+        yield return (account + "\n" + clientAddress, Threshold);
+        yield return (account, AccountWideThreshold);
     }
 
     private static string KeyOf(string email)
@@ -111,11 +158,11 @@ public abstract class LoginThrottle
 
     private static bool IsExpired(Entry entry, DateTime now) => entry.LockedUntil <= now && now - entry.LastFailureAt > Window;
 
-    private void MakeRoom(DateTime now)
+    private bool MakeRoom(DateTime now)
     {
         if (_entries.Count < MaxAccounts)
         {
-            return;
+            return true;
         }
 
         foreach (var key in _entries.Where(e => IsExpired(e.Value, now)).Select(e => e.Key).ToList())
@@ -123,10 +170,20 @@ public abstract class LoginThrottle
             _entries.Remove(key);
         }
 
-        if (_entries.Count >= MaxAccounts)
+        if (_entries.Count < MaxAccounts)
         {
-            _entries.Remove(_entries.MinBy(e => e.Value.LastFailureAt).Key);
+            return true;
         }
+
+        // The unlocked key that failed longest ago; a locked key is never evicted, or a flood of new emails would free it early.
+        var oldest = _entries.Where(e => e.Value.LockedUntil <= now).OrderBy(e => e.Value.LastFailureAt).Select(e => e.Key).FirstOrDefault();
+        if (oldest is null)
+        {
+            return false;
+        }
+
+        _entries.Remove(oldest);
+        return true;
     }
 
     private sealed class Entry

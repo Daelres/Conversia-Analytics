@@ -47,7 +47,7 @@ public class MonitoringIndexesTests(CustomWebApplicationFactory factory)
         var plans = await Host.Recorder.ExplainAsync(
             factory.Services, t => t.Contains("\"WhatsAppChannels\"", StringComparison.Ordinal) && t.Contains("\"WebhookEvents\"", StringComparison.Ordinal));
         var plan = Assert.Single(plans);
-        Assert.True(plan.Contains("IX_WebhookEvents_ChannelId_ReceivedAt", StringComparison.Ordinal), plan);
+        Assert.True(plan.Contains("IX_WebhookEvents_ChannelId_TenantId_ReceivedAt", StringComparison.Ordinal), plan);
         Assert.DoesNotContain("Seq Scan on \"WebhookEvents\"", plan);
     }
 }

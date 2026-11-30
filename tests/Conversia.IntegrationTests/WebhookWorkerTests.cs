@@ -377,6 +377,21 @@ public class WebhookWorkerTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task AWorkerThatOutlivedItsLease_DoesNotRecordItsFailureOnTheEventAnotherWorkerClaimedAndDeferred()
+    {
+        using var host = WebhookHost(_factory, new(), services => services.AddScoped<IWebhookEventProcessor, LeaseLostThenDeferredProcessor>());
+        using var f = await NewChannelAsync();
+        await DeliverAsync(_client, f, Dialog360Samples.InboundText());
+
+        Assert.True(await RunnerOf(host.Services).ProcessNextAsync());
+
+        // The other worker gave its attempt back with its own wait (same attempt count as the slow worker's claim): its wait stands.
+        var after = await EventAsync(host.Services, f.TenantId);
+        Assert.Equal((WebhookEventStatus.Pending, 1, (string?)null), (after.Status, after.Attempts, after.LastError));
+        Assert.True(after.NextAttemptAt > DateTime.UtcNow.AddMinutes(50), $"next attempt {after.NextAttemptAt:O}");
+    }
+
+    [Fact]
     public async Task AnEventThatUsedAllItsAttemptsWithoutFinishing_AfterWorkerCrashes_IsFailedOnClaimNotProcessedAgain()
     {
         using var host = WebhookHost(_factory, new() { ["Webhooks:Processing:MaxAttempts"] = "3" });
@@ -568,6 +583,19 @@ public class WebhookWorkerTests : IAsyncLifetime
             await scope.ServiceProvider.GetRequiredService<ApplicationDbContext>().Database.ExecuteSqlAsync(
                 $"""UPDATE "WebhookEvents" SET "Status" = 'Processed', "Attempts" = 2, "ProcessedAt" = now() WHERE "Id" = {webhookEvent.Id}""", cancellationToken);
             throw new InvalidOperationException("the slow worker fails after losing its lease");
+        }
+    }
+
+    // Another worker claimed the event after the lease ran out (attempt 2) and deferred it (attempt back to 1, due in an hour); then the slow
+    // worker fails.
+    private sealed class LeaseLostThenDeferredProcessor(IServiceScopeFactory scopes) : IWebhookEventProcessor
+    {
+        public async Task<WebhookProcessingResult> ProcessAsync(WebhookEvent webhookEvent, CancellationToken cancellationToken = default)
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            await scope.ServiceProvider.GetRequiredService<ApplicationDbContext>().Database.ExecuteSqlAsync(
+                $"""UPDATE "WebhookEvents" SET "Attempts" = 1, "NextAttemptAt" = now() + interval '1 hour' WHERE "Id" = {webhookEvent.Id}""", cancellationToken);
+            throw new InvalidOperationException("the slow worker fails after another worker deferred the event");
         }
     }
 

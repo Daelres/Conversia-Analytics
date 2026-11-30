@@ -238,11 +238,17 @@ login budget and the other way round. A request with no resolvable remote addres
 **Per account.** The per-address limit cannot stop a guesser who
 changes address, so each account also has a brake
 (`ITenantLoginThrottle`, the same `LoginThrottle` rules as the platform
-administrator's, with a state of its own): after 5 failed logins on one
-email (counted while it keeps failing, forgotten after 15 minutes
-without a failure) every further attempt waits 30 s, doubling per
-failure up to 15 minutes, and is answered `429` with `Retry-After`
-before the account is looked up, even with the right password. It is
+administrator's, with a state of its own). It has two levels, keyed by
+the client's real address, so a stranger who knows an email cannot keep
+its owner out: after 5 failed logins on one email **from one address**
+that address waits for that account, while the owner still signs in
+from elsewhere; after 20 failed logins on the email **from any
+addresses** the whole account waits. Failures are counted while they
+keep coming and forgotten after 15 minutes without one; a locked
+address or account waits 30 s, doubling per further failure up to 15
+minutes, and is answered `429` with `Retry-After` before the account is
+looked up, even with the right password. Memory is bounded (10,000
+keys) and a locked key is never evicted to make room for new ones. It is
 keyed by the normalized email whether or not a user has it, so it does
 not tell which emails exist. A successful login clears the count. In
 memory: per API instance, gone on restart.

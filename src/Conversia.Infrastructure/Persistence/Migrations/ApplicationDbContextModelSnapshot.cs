@@ -3218,8 +3218,8 @@ namespace Conversia.Infrastructure.Persistence.Migrations
                     b.HasIndex("ChannelId", "BodyHash")
                         .IsUnique();
 
-                    b.HasIndex("ChannelId", "ReceivedAt")
-                        .IsDescending(false, true);
+                    b.HasIndex("ChannelId", "TenantId", "ReceivedAt")
+                        .IsDescending(false, false, true);
 
                     b.HasIndex("NextAttemptAt", "ReceivedAt")
                         .HasFilter("\"Status\" = 'Pending'");

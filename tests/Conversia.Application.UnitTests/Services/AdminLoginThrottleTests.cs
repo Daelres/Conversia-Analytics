@@ -155,4 +155,39 @@ public class AdminLoginThrottleTests
         Assert.NotNull(throttle.RetryAfter("b@example.test"));
         Assert.Equal(2, throttle.TrackedAccounts);
     }
+
+    [Fact]
+    public void ALockedAccount_IsNeverEvictedToMakeRoomForNewOnes()
+    {
+        var throttle = new AdminLoginThrottle(_clock);
+        Fail(throttle, "victim@example.test", AdminLoginThrottle.Threshold);
+
+        for (var i = 0; i < AdminLoginThrottle.MaxAccounts; i++)
+        {
+            throttle.RecordFailure($"filler{i}@example.test");
+        }
+
+        Assert.NotNull(throttle.RetryAfter("victim@example.test"));
+        Assert.True(throttle.TrackedAccounts <= AdminLoginThrottle.MaxAccounts);
+    }
+
+    [Fact]
+    public void WithAnAddress_OneAddressIsLockedForTheAccount_AndTheAccountAsAWholeOnlyAfterTheAccountWideThreshold()
+    {
+        var throttle = new TenantLoginThrottle(_clock);
+        for (var i = 0; i < LoginThrottle.Threshold; i++)
+        {
+            throttle.RecordFailure("owner@example.test", "203.0.113.1");
+        }
+
+        Assert.NotNull(throttle.RetryAfter("owner@example.test", "203.0.113.1"));
+        Assert.Null(throttle.RetryAfter("owner@example.test", "203.0.113.2"));
+
+        for (var i = LoginThrottle.Threshold; i < LoginThrottle.AccountWideThreshold; i++)
+        {
+            throttle.RecordFailure("owner@example.test", $"198.51.100.{i}");
+        }
+
+        Assert.NotNull(throttle.RetryAfter("owner@example.test", "203.0.113.2"));
+    }
 }

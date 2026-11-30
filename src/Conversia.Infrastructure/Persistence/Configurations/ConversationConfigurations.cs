@@ -301,7 +301,9 @@ public class WebhookEventConfiguration : IEntityTypeConfiguration<WebhookEvent>
         builder.HasIndex(e => e.ReceivedAt);
 
         // The last delivery of each line (the messages summary, docs/WEBHOOKS.md): one backward step per line instead of every delivery.
-        builder.HasIndex(e => new { e.ChannelId, e.ReceivedAt }).IsDescending(false, true);
+        // TenantId too: every read carries the tenant filter, so this index matches both equalities exactly and the planner never prefers walking
+        // the tenant's (TenantId, ReceivedAt) index backwards, which for a quiet line in a busy company reads most of its deliveries.
+        builder.HasIndex(e => new { e.ChannelId, e.TenantId, e.ReceivedAt }).IsDescending(false, false, true);
 
         builder.HasOne<Tenant>().WithMany().HasForeignKey(e => e.TenantId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne<WhatsAppChannel>().WithMany().HasForeignKey(e => e.ChannelId).OnDelete(DeleteBehavior.Restrict);

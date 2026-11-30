@@ -15,9 +15,9 @@ namespace Conversia.Infrastructure.Persistence.Migrations
             // leaves an INVALID index, dropped first.
 
             // The last delivery of each line (the messages summary): a backward step per line instead of every delivery of the company.
-            migrationBuilder.Sql("DROP INDEX CONCURRENTLY IF EXISTS \"IX_WebhookEvents_ChannelId_ReceivedAt\";", suppressTransaction: true);
+            migrationBuilder.Sql("DROP INDEX CONCURRENTLY IF EXISTS \"IX_WebhookEvents_ChannelId_TenantId_ReceivedAt\";", suppressTransaction: true);
             migrationBuilder.Sql(
-                "CREATE INDEX CONCURRENTLY \"IX_WebhookEvents_ChannelId_ReceivedAt\" ON \"WebhookEvents\" (\"ChannelId\", \"ReceivedAt\" DESC);",
+                "CREATE INDEX CONCURRENTLY \"IX_WebhookEvents_ChannelId_TenantId_ReceivedAt\" ON \"WebhookEvents\" (\"ChannelId\", \"TenantId\", \"ReceivedAt\" DESC);",
                 suppressTransaction: true);
 
             // The monitoring's failed downloads of the last 24 hours, platform-wide and for one company: only the failed rows are indexed.
@@ -30,7 +30,7 @@ namespace Conversia.Infrastructure.Persistence.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
-            migrationBuilder.Sql("DROP INDEX CONCURRENTLY IF EXISTS \"IX_WebhookEvents_ChannelId_ReceivedAt\";", suppressTransaction: true);
+            migrationBuilder.Sql("DROP INDEX CONCURRENTLY IF EXISTS \"IX_WebhookEvents_ChannelId_TenantId_ReceivedAt\";", suppressTransaction: true);
             migrationBuilder.Sql("DROP INDEX CONCURRENTLY IF EXISTS \"IX_Messages_MediaFailed\";", suppressTransaction: true);
         }
     }

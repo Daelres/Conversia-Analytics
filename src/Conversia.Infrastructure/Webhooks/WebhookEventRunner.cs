@@ -71,7 +71,7 @@ public sealed class WebhookEventRunner(
     }
 
     /// <param name="Attempt">The attempt count the claim left on the event: bookkeeping applies only while the event still holds it.</param>
-    private sealed record Claimed(Guid EventId, Guid TenantId, int Attempt = 0, bool AlreadyHandled = false);
+    private sealed record Claimed(Guid EventId, Guid TenantId, int Attempt = 0, bool AlreadyHandled = false, DateTime? LeasedUntil = null);
 
     private async Task<Claimed?> ClaimAsync(CancellationToken cancellationToken)
     {
@@ -118,7 +118,7 @@ public sealed class WebhookEventRunner(
         webhookEvent.BeginAttempt(now, options.Lease);
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        return new Claimed(webhookEvent.Id, webhookEvent.TenantId, webhookEvent.Attempts);
+        return new Claimed(webhookEvent.Id, webhookEvent.TenantId, webhookEvent.Attempts, LeasedUntil: webhookEvent.NextAttemptAt);
     }
 
     private async Task ProcessClaimedAsync(Claimed claimed, CancellationToken cancellationToken)
@@ -299,7 +299,8 @@ public sealed class WebhookEventRunner(
         });
     }
 
-    // Applied only while the event is still the claimed attempt (Pending, same attempt count), like the media job's record step: a worker that
+    // Applied only while the event is still the claimed attempt (Pending, same attempt count and still this claim's lease: another worker that
+    // claimed it and gave its attempt back moved the lease), like the media job's record step: a worker that
     // outlived its lease must not move an event another worker finished (or claimed again) toward Failed, nor give back its attempt.
     private async Task<bool> BookkeepAsync(Claimed claimed, string what, Action<WebhookEvent, DateTime> change)
     {
@@ -316,7 +317,8 @@ public sealed class WebhookEventRunner(
                 .IgnoreQueryFilters()
                 .ToListAsync(CancellationToken.None);
             var webhookEvent = rows.SingleOrDefault();
-            if (webhookEvent is null || webhookEvent.Status != WebhookEventStatus.Pending || webhookEvent.Attempts != claimed.Attempt)
+            if (webhookEvent is null || webhookEvent.Status != WebhookEventStatus.Pending || webhookEvent.Attempts != claimed.Attempt
+                || webhookEvent.NextAttemptAt != claimed.LeasedUntil)
             {
                 await transaction.CommitAsync(CancellationToken.None);
                 logger.LogInformation("Webhook event {EventId} is no longer this worker's claim (finished, claimed again or deleted); nothing to {What}.", eventId, what);
