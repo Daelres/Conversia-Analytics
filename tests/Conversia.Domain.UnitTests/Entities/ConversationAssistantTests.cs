@@ -193,6 +193,33 @@ public class ConversationAssistantTests
     }
 
     [Fact]
+    public void A_stale_holder_releases_its_own_claim_after_a_newer_customer_message()
+    {
+        var a = Armed();
+        a.TryClaim(T0 + Delay, Lease);
+        var held = a.ClaimedUntil!.Value;
+        a.CustomerWrote(T0 + Delay + TimeSpan.FromSeconds(1), Delay);
+
+        Assert.True(a.ReleaseClaim(held));
+        Assert.Null(a.ClaimedUntil);
+        Assert.True(a.IsDue(T0 + Delay + TimeSpan.FromSeconds(2))); // claimed again at once, with the new message
+    }
+
+    [Fact]
+    public void A_stale_holder_never_releases_the_claim_another_instance_took_after_its_lease_ended()
+    {
+        var a = Armed();
+        a.TryClaim(T0 + Delay, Lease);
+        var stale = a.ClaimedUntil!.Value;
+        Assert.True(a.TryClaim(T0 + Delay + Lease, Lease)); // the first holder's lease ran out: another instance claims it
+        var current = a.ClaimedUntil;
+
+        Assert.False(a.ReleaseClaim(stale));
+        Assert.Equal(current, a.ClaimedUntil);
+        Assert.True(a.IsGenerating(T0 + Delay + Lease));
+    }
+
+    [Fact]
     public void A_claim_is_current_only_for_its_generation_while_waiting()
     {
         var a = Armed();
@@ -295,7 +322,7 @@ public class ConversationAssistantTests
     {
         var a = Armed();
         a.TryClaim(T0 + Delay, Lease);
-        a.ReleaseClaim();
+        Assert.True(a.ReleaseClaim(a.ClaimedUntil!.Value));
         Assert.Equal(AssistantState.Waiting, a.State);
         Assert.Null(a.ClaimedUntil);
         Assert.True(a.IsDue(T0 + Delay + TimeSpan.FromSeconds(1)));
@@ -369,7 +396,7 @@ public class ConversationAssistantTests
         a.CustomerWrote(T0 + Delay + TimeSpan.FromSeconds(2), Delay);
         Assert.False(a.IsCurrent(claimed));
         Assert.Equal(AssistantState.Waiting, a.State);
-        a.ReleaseClaim();
+        Assert.True(a.ReleaseClaim(T0 + Delay + Lease)); // its own claim: claimed again at once
         Assert.True(a.IsDue(T0 + Delay + TimeSpan.FromSeconds(3)));
     }
 

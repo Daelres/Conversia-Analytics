@@ -437,6 +437,145 @@ public class AssistantTests
         Assert.Contains(await second.ClaimAsync(at.AddMinutes(3)), t => t.ConversationId == conversation.Id); // the holder "crashed"
     }
 
+    /// <summary>Another instance of the runner on the same host and database, with its own options.</summary>
+    private AssistantRunner RunnerWith(Func<AssistantOptions, AssistantOptions> change)
+        => ActivatorUtilities.CreateInstance<AssistantRunner>(Services, change(Services.GetRequiredService<AssistantOptions>()));
+
+    [Fact]
+    public async Task AHolderWhoseLeaseExpired_NeverReleasesTheClaimOfTheInstanceThatTookItOver()
+    {
+        using var c = await StartAsync();
+        var conversation = await SandboxConversationAsync(c);
+        var at = DateTime.UtcNow + AfterDelay;
+        var first = RunnerWith(o => o);
+        var second = RunnerWith(o => o);
+
+        var stale = Assert.Single(await first.ClaimAsync(at), t => t.ConversationId == conversation.Id);
+        var later = at.AddMinutes(3); // the first holder's lease ran out while it was still busy
+        var current = Assert.Single(await second.ClaimAsync(later), t => t.ConversationId == conversation.Id);
+
+        await first.HandleClaimedAsync(stale, later);
+
+        var held = (await StateAsync(conversation.Id))!;
+        Assert.Equal(AssistantState.Waiting, held.State);
+        Assert.Equal(current.Generation, held.Generation);
+        Assert.True(held.IsGenerating(later), "The stale holder cleared the claim of the instance that took the timer over.");
+        Assert.DoesNotContain(await first.ClaimAsync(later.AddSeconds(5)), t => t.ConversationId == conversation.Id);
+
+        await second.HandleClaimedAsync(current, later);
+        Assert.Single(await MessagesAsync(c, conversation.Id), m => m.Sender == MessageSender.AiAssistant);
+    }
+
+    [Fact]
+    public async Task ANewerCustomerMessage_StillReleasesTheStaleClaim_AndTheTimerIsClaimedAgainAtOnce()
+    {
+        using var c = await StartAsync();
+        var conversation = await SandboxConversationAsync(c);
+        var at = DateTime.UtcNow + AfterDelay;
+        var first = RunnerWith(o => o);
+
+        var stale = Assert.Single(await first.ClaimAsync(at), t => t.ConversationId == conversation.Id);
+        await CustomerWritesAsync(c, conversation.Id, "¿Y cuánto cuesta?");
+        await first.HandleClaimedAsync(stale, at);
+
+        var released = (await StateAsync(conversation.Id))!;
+        Assert.Equal(AssistantState.Waiting, released.State);
+        Assert.Null(released.ClaimedUntil);
+        var again = Assert.Single(await RunnerWith(o => o).ClaimAsync(at.AddSeconds(5)), t => t.ConversationId == conversation.Id);
+        Assert.True(again.Generation > stale.Generation);
+    }
+
+    [Fact]
+    public async Task ARun_ClaimsAtMostMaxParallelTimersAtOnce_SoNoClaimWaitsOutItsLease()
+    {
+        using var c = await StartAsync();
+        for (var i = 0; i < 3; i++)
+        {
+            await SandboxConversationAsync(c);
+        }
+
+        var runner = RunnerWith(o => o with { BatchSize = 20, MaxParallel = 2 });
+
+        var claimed = await runner.ClaimAsync(DateTime.UtcNow + AfterDelay);
+
+        Assert.Equal(2, claimed.Count);
+    }
+
+    [Fact]
+    public async Task ARun_KeepsClaimingRoundAfterRound_UntilEveryDueTimerIsAnswered()
+    {
+        using var c = await StartAsync();
+        var conversations = new List<Conversation>();
+        for (var i = 0; i < 3; i++)
+        {
+            conversations.Add(await SandboxConversationAsync(c));
+        }
+
+        await RunnerWith(o => o with { BatchSize = 20, MaxParallel = 1 }).RunOnceAsync(DateTime.UtcNow + AfterDelay);
+
+        foreach (var conversation in conversations)
+        {
+            Assert.Single(await MessagesAsync(c, conversation.Id), m => m.Sender == MessageSender.AiAssistant);
+        }
+    }
+
+    [Fact]
+    public async Task TheCompanysHourlyCeiling_IsCheckedAgainBeforeSending_SoParallelRepliesNeverOvershootIt()
+    {
+        using var c = await StartAsync();
+        var a = await SandboxConversationAsync(c);
+        var b = await SandboxConversationAsync(c);
+        var runner = RunnerWith(o => o with { TenantMessagesPerHour = 1, BatchSize = 500, MaxParallel = 64 });
+        var at = DateTime.UtcNow + AfterDelay;
+        var claimed = await runner.ClaimAsync(at);
+        var timerA = Assert.Single(claimed, t => t.ConversationId == a.Id);
+        var timerB = Assert.Single(claimed, t => t.ConversationId == b.Id);
+
+        // Both pass the first check with no assistant message yet; B replies while A's answer is being generated.
+        var raced = false;
+        Scripted.BeforeAnswer = async request =>
+        {
+            if (request.ConversationId == a.Id && !raced)
+            {
+                raced = true;
+                await runner.HandleClaimedAsync(timerB, at);
+            }
+        };
+        try
+        {
+            await runner.HandleClaimedAsync(timerA, at);
+        }
+        finally
+        {
+            Scripted.BeforeAnswer = null;
+        }
+
+        Assert.True(raced);
+        Assert.Single(await MessagesAsync(c, b.Id), m => m.Sender == MessageSender.AiAssistant);
+        Assert.DoesNotContain(await MessagesAsync(c, a.Id), m => m.Sender == MessageSender.AiAssistant);
+        var limited = (await StateAsync(a.Id))!;
+        Assert.Equal((AssistantState.HandedOff, AssistantHandoffReasons.RateLimited), (limited.State, limited.HandoffReason));
+    }
+
+    [Fact]
+    public async Task TheCompanysHourlyCeiling_ReachedBeforeTheTimerFires_HandsOffSilently()
+    {
+        using var c = await StartAsync();
+        var a = await SandboxConversationAsync(c);
+        var b = await SandboxConversationAsync(c);
+        var runner = RunnerWith(o => o with { TenantMessagesPerHour = 1, BatchSize = 500, MaxParallel = 64 });
+        var at = DateTime.UtcNow + AfterDelay;
+        var claimed = await runner.ClaimAsync(at);
+
+        await runner.HandleClaimedAsync(Assert.Single(claimed, t => t.ConversationId == b.Id), at);
+        await runner.HandleClaimedAsync(Assert.Single(claimed, t => t.ConversationId == a.Id), at);
+
+        Assert.DoesNotContain(Scripted.Requests, r => r.ConversationId == a.Id); // decided before the generator (nothing paid)
+        Assert.DoesNotContain(await MessagesAsync(c, a.Id), m => m.Sender == MessageSender.AiAssistant);
+        var limited = (await StateAsync(a.Id))!;
+        Assert.Equal((AssistantState.HandedOff, AssistantHandoffReasons.RateLimited), (limited.State, limited.HandoffReason));
+    }
+
     // ---- Settings, consent, knowledge base ------------------------------------------------------------------------------
 
     private static Task<HttpResponseMessage> PutSettingsAsync(
