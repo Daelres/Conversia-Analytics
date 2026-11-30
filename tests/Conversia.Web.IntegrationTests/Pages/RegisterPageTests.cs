@@ -11,6 +11,9 @@ namespace Conversia.Web.IntegrationTests.Pages;
 [Collection(nameof(WebIntegrationCollection))]
 public class RegisterPageTests(TestApiFactory api)
 {
+    /// <summary>The words of a registration with a taken email: they do not say that the email exists.</summary>
+    private const string RegistrationRefused = "No se pudo completar el registro con esos datos. Si ya tienes una cuenta, inicia sesión.";
+
     private const string WeakPassword = "Zq9xkWeak";
 
     [Fact]
@@ -84,7 +87,7 @@ public class RegisterPageTests(TestApiFactory api)
         var response = await WebFlows.RegisterAsync(session, ApiSeed.UniqueTenantName("dup"), existing.Email, ApiSeed.StrongPassword);
 
         response.ShouldBe(HttpStatusCode.OK);
-        Assert.Contains(SpanishText.EmailTaken, response.Text);
+        Assert.Contains(RegistrationRefused, response.Text);
         WebFlows.AssertNoCookieIssued(session, response);
         WebFlows.AssertCleanFailurePage(response, ApiSeed.StrongPassword);
         Assert.Equal(existing.Email, FormModel.From(response, response.FindPasswordForm()).Get("email"));
@@ -230,7 +233,7 @@ public class RegisterPageTests(TestApiFactory api)
         Assert.All(losers, loser =>
         {
             Assert.Equal(HttpStatusCode.OK, loser.StatusCode);
-            Assert.Contains(SpanishText.EmailTaken, loser.Text);
+            Assert.Contains(RegistrationRefused, loser.Text);
             Assert.Empty(WebFlows.IssuedCookies(loser));
         });
         Assert.Equal(1, sessions.Count(s => s.HasAuthCookie));

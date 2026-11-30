@@ -38,6 +38,8 @@ public static class ProblemTexts
     public const string BillingEventRejectedTitle = "Evento no válido";
     public const string BillingEventRejectedDetail = "La firma del evento no es válida.";
 
+    public const string PermissionChangeForbiddenTitle = "Cambio de permiso no permitido";
+
     public const string UnexpectedTitle = "Ocurrió un error inesperado";
     public const string UnexpectedDetail = "Ocurrió un error inesperado. Inténtalo de nuevo más tarde.";
 

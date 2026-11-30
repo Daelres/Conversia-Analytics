@@ -98,6 +98,7 @@ public class RevokePermissionConcurrencyTests
         using (var ownerClient = AuthorizedClient(_factory, owner.OwnerToken))
         {
             await GrantAsync(ownerClient, manager.UserId, Permission.UsersManage);
+            await GrantAsync(ownerClient, manager.UserId, Permission.UsersView); // a non-owner grants and revokes only what they hold
         }
 
         for (var round = 0; round < 5; round++)

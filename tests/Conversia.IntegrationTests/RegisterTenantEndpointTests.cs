@@ -68,6 +68,10 @@ public class RegisterTenantEndpointTests
         var second = await _client.PostAsJsonAsync("/api/auth/register-tenant", secondPayload);
 
         Assert.Equal(HttpStatusCode.Conflict, second.StatusCode);
+        // The answer does not say that the email is registered (docs/USERS_TENANTS_PERMISSIONS.md, "Auth flow").
+        var problem = await ReadProblemJsonAsync(second);
+        Assert.Equal(Conversia.Application.Services.AuthService.RegistrationRefusedMessage, problem.Detail);
+        Assert.DoesNotContain("registrado", problem.Detail!, StringComparison.OrdinalIgnoreCase);
 
         using var scope = _factory.Services.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();

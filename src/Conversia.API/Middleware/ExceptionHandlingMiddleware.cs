@@ -53,6 +53,10 @@ public class ExceptionHandlingMiddleware
             context.Response.Headers.RetryAfter = Math.Max(1, (int)Math.Ceiling(ex.RetryAfter.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
             await WriteProblemAsync(context, StatusCodes.Status429TooManyRequests, ProblemTexts.TooManyRequestsTitle, ProblemTexts.TooManyLoginsDetail);
         }
+        catch (PermissionChangeForbiddenException ex)
+        {
+            await WriteProblemAsync(context, StatusCodes.Status403Forbidden, ProblemTexts.PermissionChangeForbiddenTitle, ex.Message, ("code", ex.Code));
+        }
         catch (UserNotFoundException ex)
         {
             await WriteProblemAsync(context, StatusCodes.Status404NotFound, ProblemTexts.UserNotFoundTitle, ex.Message);

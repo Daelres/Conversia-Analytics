@@ -21,15 +21,19 @@ public interface IPermissionService
     /// Assigns a permission to a user. Throws
     /// <see cref="Exceptions.UserNotFoundException"/> if the target user does
     /// not exist or belongs to a different tenant than <paramref name="callerTenantId"/> —
-    /// this is a tenant-isolation boundary, not a convenience filter.
+    /// this is a tenant-isolation boundary, not a convenience filter — and then
+    /// <see cref="Domain.Exceptions.PermissionChangeForbiddenException"/> when the target is the caller
+    /// (nobody grants to themselves) or the caller is not the owner and does not hold <paramref name="permission"/>.
     /// </summary>
-    Task AssignPermissionAsync(Guid callerTenantId, Guid targetUserId, Permission permission, CancellationToken cancellationToken = default);
+    Task AssignPermissionAsync(Guid callerTenantId, Guid callerUserId, Guid targetUserId, Permission permission, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Revokes a permission from a user. Idempotent: revoking a permission the
     /// target does not hold succeeds. Throws
     /// <see cref="Exceptions.UserNotFoundException"/> under the same
-    /// tenant-isolation rule as <see cref="AssignPermissionAsync"/>.
+    /// tenant-isolation rule as <see cref="AssignPermissionAsync"/>, then
+    /// <see cref="Domain.Exceptions.PermissionChangeForbiddenException"/> when the caller is not the owner
+    /// and does not hold <paramref name="permission"/>.
     /// </summary>
-    Task RevokePermissionAsync(Guid callerTenantId, Guid targetUserId, Permission permission, CancellationToken cancellationToken = default);
+    Task RevokePermissionAsync(Guid callerTenantId, Guid callerUserId, Guid targetUserId, Permission permission, CancellationToken cancellationToken = default);
 }

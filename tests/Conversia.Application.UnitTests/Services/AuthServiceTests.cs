@@ -4,6 +4,7 @@ using Conversia.Application.Interfaces;
 using Conversia.Application.Services;
 using Conversia.Domain.Entities;
 using Conversia.Domain.Interfaces;
+using Conversia.Tests.Shared;
 using Moq;
 
 namespace Conversia.Application.UnitTests.Services;
@@ -14,12 +15,26 @@ public class AuthServiceTests
     private readonly Mock<IUserRepository> _userRepository = new(MockBehavior.Strict);
     private readonly Mock<IPasswordHasherService> _passwordHasherService = new(MockBehavior.Strict);
     private readonly Mock<IJwtTokenService> _jwtTokenService = new(MockBehavior.Strict);
+    private readonly FixedTimeProvider _clock = new(new DateTime(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc));
+    private TenantLoginThrottle? _throttle;
+
+    private const string DecoyHash = "decoy-hash";
+
+    private TenantLoginThrottle Throttle => _throttle ??= new TenantLoginThrottle(_clock);
 
     private AuthService CreateSut() => new(
         _tenantRepository.Object,
         _userRepository.Object,
         _passwordHasherService.Object,
-        _jwtTokenService.Object);
+        _jwtTokenService.Object,
+        Throttle,
+        new AdminLoginDecoy(DecoyHash));
+
+    public AuthServiceTests()
+    {
+        // An unknown email is verified against the decoy hash, so it costs as much as a wrong password.
+        _passwordHasherService.Setup(h => h.VerifyPassword(DecoyHash, It.IsAny<string>())).Returns(false);
+    }
 
     [Fact]
     public async Task RegisterTenantAsync_WithNewEmail_CreatesTenantAndOwnerUserAndReturnsToken()
@@ -81,10 +96,15 @@ public class AuthServiceTests
 
         _userRepository.Setup(r => r.ExistsByEmailAsync(email, It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
+        _passwordHasherService.Setup(h => h.HashPassword("S3cur3-Password!")).Returns("hashed-password");
 
         var sut = CreateSut();
 
-        await Assert.ThrowsAsync<DuplicateEmailException>(() => sut.RegisterTenantAsync(request));
+        var refused = await Assert.ThrowsAsync<DuplicateEmailException>(() => sut.RegisterTenantAsync(request));
+
+        // The answer does not say the email is registered.
+        Assert.Equal(AuthService.RegistrationRefusedMessage, refused.Message);
+        Assert.DoesNotContain("registrado", refused.Message, StringComparison.OrdinalIgnoreCase);
 
         _tenantRepository.Verify(
             r => r.AddAsync(It.IsAny<Tenant>(), It.IsAny<CancellationToken>()),
@@ -184,5 +204,75 @@ public class AuthServiceTests
 
         Assert.Equal(wrongPasswordException.GetType(), unknownEmailException.GetType());
         Assert.Equal(wrongPasswordException.Message, unknownEmailException.Message);
+    }
+
+    [Fact]
+    public async Task LoginAsync_WithUnknownEmail_VerifiesThePasswordAgainstTheDecoyHash()
+    {
+        const string email = "unknown@acme.test";
+        _userRepository.Setup(r => r.GetByEmailAsync(email, It.IsAny<CancellationToken>())).ReturnsAsync((User?)null);
+
+        await Assert.ThrowsAsync<InvalidCredentialsException>(
+            () => CreateSut().LoginAsync(new LoginRequest { Email = email, Password = "whatever-password" }));
+
+        _passwordHasherService.Verify(h => h.VerifyPassword(DecoyHash, "whatever-password"), Times.Once);
+    }
+
+    [Fact]
+    public async Task LoginAsync_AfterTooManyFailuresOnOneAccount_IsThrottled_WithoutLookingTheAccountUp()
+    {
+        const string email = "owner@acme.test";
+        var user = User.Create(Guid.NewGuid(), email, "hashed-password", isOwner: true);
+        _userRepository.Setup(r => r.GetByEmailAsync(email, It.IsAny<CancellationToken>())).ReturnsAsync(user);
+        _passwordHasherService.Setup(h => h.VerifyPassword("hashed-password", "wrong")).Returns(false);
+        var sut = CreateSut();
+
+        for (var i = 0; i < LoginThrottle.Threshold; i++)
+        {
+            await Assert.ThrowsAsync<InvalidCredentialsException>(() => sut.LoginAsync(new LoginRequest { Email = email, Password = "wrong" }));
+        }
+
+        // Even the right password waits: the brake is looked at before the account.
+        var throttled = await Assert.ThrowsAsync<LoginThrottledException>(
+            () => sut.LoginAsync(new LoginRequest { Email = " OWNER@acme.test ", Password = "right" }));
+        Assert.True(throttled.RetryAfter > TimeSpan.Zero);
+        _userRepository.Verify(r => r.GetByEmailAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Exactly(LoginThrottle.Threshold));
+    }
+
+    [Fact]
+    public async Task LoginAsync_UnknownEmails_AreThrottledLikeKnownOnes()
+    {
+        const string email = "nobody@acme.test";
+        _userRepository.Setup(r => r.GetByEmailAsync(email, It.IsAny<CancellationToken>())).ReturnsAsync((User?)null);
+        var sut = CreateSut();
+
+        for (var i = 0; i < LoginThrottle.Threshold; i++)
+        {
+            await Assert.ThrowsAsync<InvalidCredentialsException>(() => sut.LoginAsync(new LoginRequest { Email = email, Password = "guess" }));
+        }
+
+        await Assert.ThrowsAsync<LoginThrottledException>(() => sut.LoginAsync(new LoginRequest { Email = email, Password = "guess" }));
+    }
+
+    [Fact]
+    public async Task LoginAsync_ASuccessfulSignIn_ClearsTheAccountsFailures()
+    {
+        const string email = "owner@acme.test";
+        var user = User.Create(Guid.NewGuid(), email, "hashed-password", isOwner: false);
+        _userRepository.Setup(r => r.GetByEmailAsync(email, It.IsAny<CancellationToken>())).ReturnsAsync(user);
+        _passwordHasherService.Setup(h => h.VerifyPassword("hashed-password", "wrong")).Returns(false);
+        _passwordHasherService.Setup(h => h.VerifyPassword("hashed-password", "right")).Returns(true);
+        _jwtTokenService.Setup(j => j.GenerateToken(user.Id, user.TenantId, false)).Returns("token");
+        var sut = CreateSut();
+
+        for (var i = 0; i < LoginThrottle.Threshold - 1; i++)
+        {
+            await Assert.ThrowsAsync<InvalidCredentialsException>(() => sut.LoginAsync(new LoginRequest { Email = email, Password = "wrong" }));
+        }
+
+        await sut.LoginAsync(new LoginRequest { Email = email, Password = "right" });
+        await Assert.ThrowsAsync<InvalidCredentialsException>(() => sut.LoginAsync(new LoginRequest { Email = email, Password = "wrong" }));
+
+        Assert.Null(Throttle.RetryAfter(email));
     }
 }

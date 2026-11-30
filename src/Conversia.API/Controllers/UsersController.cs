@@ -57,7 +57,7 @@ public class UsersController : ControllerBase
         AssignPermissionRequest request,
         CancellationToken cancellationToken)
     {
-        await _permissionService.AssignPermissionAsync(GetCurrentTenantId(), userId, request.Permission, cancellationToken);
+        await _permissionService.AssignPermissionAsync(GetCurrentTenantId(), GetCurrentUserId(), userId, request.Permission, cancellationToken);
         return NoContent();
     }
 
@@ -68,7 +68,7 @@ public class UsersController : ControllerBase
         [FromRoute, ModelBinder(typeof(DefinedPermissionModelBinder))] Permission permission,
         CancellationToken cancellationToken)
     {
-        await _permissionService.RevokePermissionAsync(GetCurrentTenantId(), userId, permission, cancellationToken);
+        await _permissionService.RevokePermissionAsync(GetCurrentTenantId(), GetCurrentUserId(), userId, permission, cancellationToken);
         return NoContent();
     }
 

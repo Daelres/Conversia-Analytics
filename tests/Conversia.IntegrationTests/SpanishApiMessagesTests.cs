@@ -55,7 +55,7 @@ public class SpanishApiMessagesTests
     }
 
     [Fact]
-    public async Task A_duplicate_email_answers_409_with_the_spanish_detail_on_register_and_on_create_user()
+    public async Task A_duplicate_email_answers_409_with_a_spanish_detail_on_register_and_on_create_user()
     {
         var owner = await RegisterTenantSessionAsync(_client);
         using var ownerClient = AuthorizedClient(_factory, owner.OwnerToken);
@@ -63,11 +63,11 @@ public class SpanishApiMessagesTests
         using var register = await _client.PostAsJsonAsync(RegisterUrl, new { tenantName = UniqueTenantName("Duplicada"), email = owner.OwnerEmail, password = StrongPassword });
         using var create = await CreateUserAsync(ownerClient, owner.OwnerEmail);
 
-        foreach (var response in new[] { register, create })
-        {
-            Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
-            Assert.Equal(ApiMessages.DuplicateEmail, (await ReadProblemJsonAsync(response)).Detail);
-        }
+        // Registration does not say the email exists; creating a user (an authenticated action) still does.
+        Assert.Equal(HttpStatusCode.Conflict, register.StatusCode);
+        Assert.Equal(Conversia.Application.Services.AuthService.RegistrationRefusedMessage, (await ReadProblemJsonAsync(register)).Detail);
+        Assert.Equal(HttpStatusCode.Conflict, create.StatusCode);
+        Assert.Equal(ApiMessages.DuplicateEmail, (await ReadProblemJsonAsync(create)).Detail);
 
         Assert.Equal(ApiMessages.DuplicateEmail, new DuplicateEmailException().Message);
     }
