@@ -5,6 +5,8 @@ using Conversia.Application.Interfaces;
 using Conversia.Application.Services;
 using Conversia.Domain.Entities;
 using Conversia.Domain.Interfaces;
+using Conversia.Application.Ingestion;
+using Conversia.Tests.Shared;
 using Moq;
 
 namespace Conversia.Application.UnitTests.Services;
@@ -106,6 +108,38 @@ public class WebhookIngestionServiceTests
         Assert.Equal(SHA256.HashData(body), saved!.BodyHash);
         Assert.Equal("{ \"b\":  1,\n \"a\": 2 }", saved.RawPayload);
         Assert.Equal((access.TenantId, access.ChannelId), (saved.TenantId, saved.ChannelId));
+    }
+
+    [Fact]
+    public async Task Store_AStatusOnlyDelivery_KeepsOnlyHowManyReceiptsItHad_UnderTheHashOfTheOriginalBody()
+    {
+        var body = Encoding.UTF8.GetBytes(Dialog360Samples.StatusesOnly());
+        WebhookEvent? saved = null;
+        _events.Setup(r => r.AddIfNewAsync(It.IsAny<WebhookEvent>(), It.IsAny<CancellationToken>()))
+            .Callback<WebhookEvent, CancellationToken>((e, _) => saved = e).ReturnsAsync(true);
+
+        Assert.Equal(WebhookStoreResult.Stored, await CreateSut().StoreAsync(Access(), body));
+
+        Assert.Equal(SHA256.HashData(body), saved!.BodyHash);
+        Assert.DoesNotContain(Dialog360Samples.CustomerWaId, saved.RawPayload, StringComparison.Ordinal);
+        Assert.DoesNotContain("wamid", saved.RawPayload, StringComparison.Ordinal);
+        Assert.Equal(2, Dialog360PayloadParser.Parse(saved.RawPayload).StatusCount);
+    }
+
+    [Fact]
+    public async Task Store_ADeliveryWithMessagesAndStatuses_IsKeptUntouched()
+    {
+        var text = Dialog360Samples.InboundText().Replace("\"messages\": [", "\"statuses\": [ { \"id\": \"wamid.X\", \"status\": \"read\" } ], \"messages\": [", StringComparison.Ordinal);
+        Assert.Contains("\"statuses\"", text, StringComparison.Ordinal);
+        var body = Encoding.UTF8.GetBytes(text);
+        WebhookEvent? saved = null;
+        _events.Setup(r => r.AddIfNewAsync(It.IsAny<WebhookEvent>(), It.IsAny<CancellationToken>()))
+            .Callback<WebhookEvent, CancellationToken>((e, _) => saved = e).ReturnsAsync(true);
+
+        await CreateSut().StoreAsync(Access(), body);
+
+        Assert.Equal(text, saved!.RawPayload);
+        Assert.Equal(SHA256.HashData(body), saved.BodyHash);
     }
 
     [Fact]

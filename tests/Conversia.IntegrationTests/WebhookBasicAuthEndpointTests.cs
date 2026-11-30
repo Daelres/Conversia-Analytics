@@ -249,9 +249,10 @@ public class WebhookBasicAuthEndpointTests : IAsyncLifetime
         }
 
         Assert.Equal([HttpStatusCode.Unauthorized, HttpStatusCode.Unauthorized, HttpStatusCode.Unauthorized, HttpStatusCode.TooManyRequests, HttpStatusCode.TooManyRequests], statuses);
+        // The right password from the blocked address is still accepted: the block only refuses requests that fail to authenticate.
         using var blockedRight = await PostAsync(client, f.Path, null, WebhookBasicAuth.Header(f.Secret), clientIp: address);
         using var otherAddress = await PostAsync(client, f.Path, null, WebhookBasicAuth.Header(f.Secret), clientIp: TestClientIp.Next());
-        Assert.Equal(HttpStatusCode.TooManyRequests, blockedRight.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, blockedRight.StatusCode);
         Assert.Equal(HttpStatusCode.OK, otherAddress.StatusCode);
     }
 

@@ -363,6 +363,20 @@ public class WebhookWorkerTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task AWorkerThatOutlivedItsLease_DoesNotRecordItsFailureOnTheEventAnotherWorkerFinished()
+    {
+        using var host = WebhookHost(_factory, new(), services => services.AddScoped<IWebhookEventProcessor, LeaseLostProcessor>());
+        using var f = await NewChannelAsync();
+        await DeliverAsync(_client, f, Dialog360Samples.InboundText());
+
+        Assert.True(await RunnerOf(host.Services).ProcessNextAsync());
+
+        // The other worker's outcome stands: still Processed, its attempt count, and no error of the slow worker.
+        var after = await EventAsync(host.Services, f.TenantId);
+        Assert.Equal((WebhookEventStatus.Processed, 2, (string?)null), (after.Status, after.Attempts, after.LastError));
+    }
+
+    [Fact]
     public async Task AnEventThatUsedAllItsAttemptsWithoutFinishing_AfterWorkerCrashes_IsFailedOnClaimNotProcessedAgain()
     {
         using var host = WebhookHost(_factory, new() { ["Webhooks:Processing:MaxAttempts"] = "3" });
@@ -539,6 +553,21 @@ public class WebhookWorkerTests : IAsyncLifetime
             gate.Entered.SetResult();
             await gate.Release.Task;
             return new WebhookProcessingResult(0, 0, 0, 0, 0);
+        }
+    }
+
+    /// <summary>
+    /// Plays a worker whose lease ran out while it worked: meanwhile another worker claimed the event again (attempt 2) and finished it.
+    /// Then this one fails.
+    /// </summary>
+    private sealed class LeaseLostProcessor(IServiceScopeFactory scopes) : IWebhookEventProcessor
+    {
+        public async Task<WebhookProcessingResult> ProcessAsync(WebhookEvent webhookEvent, CancellationToken cancellationToken = default)
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            await scope.ServiceProvider.GetRequiredService<ApplicationDbContext>().Database.ExecuteSqlAsync(
+                $"""UPDATE "WebhookEvents" SET "Status" = 'Processed', "Attempts" = 2, "ProcessedAt" = now() WHERE "Id" = {webhookEvent.Id}""", cancellationToken);
+            throw new InvalidOperationException("the slow worker fails after losing its lease");
         }
     }
 

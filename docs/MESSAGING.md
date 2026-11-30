@@ -420,7 +420,9 @@ the same way. The webhook only gives a media id (docs/WEBHOOKS.md, "Media metada
 `MediaDownloadRunner` (driven by `MediaBackgroundService`, every `Media:DownloadIntervalSeconds`, 10) takes one pending media at a time, in
 three steps like the webhook worker: **claim** (`FOR UPDATE SKIP LOCKED`, the attempt counted and the row leased `Media:LeaseMinutes`),
 **download and check** with no transaction open, **record** (only if the row is still the claimed attempt; otherwise the copy just stored is
-deleted again). Only Active companies are served; the others wait (and may expire).
+deleted again). Every company that receives webhooks is served (Active, Paused, and Suspended for a late payment: the same rule as the
+webhook worker, `TenantIngestion`), so a paused company does not lose its attachments while its messages keep arriving; the others wait
+(and may expire).
 
 | `attachment.status` | `MediaStatus` | When |
 |---|---|---|
@@ -428,7 +430,7 @@ deleted again). Only Active companies are served; the others wait (and may expir
 | `stored` | `Stored` | A checked copy is in the store |
 | `too_large` | `TooLarge` | Over Meta's limit of its kind: images 5 MB, audio and video 16 MB, documents 100 MB, stickers 500 KB (announced by `file_size` or found while reading; reading stops at the limit) |
 | `blocked` | `Blocked` | Its content is not on the allow-list of its kind, or is an executable, a script or markup (below) |
-| `expired` | `Expired` | The provider no longer has it (`404`), or it arrived more than `Media:DownloadWindowHours` (144, under Meta's 7 days) ago |
+| `expired` | `Expired` | The provider no longer has it (`404`), or it was sent (`SentAt`, the provider's time, so a delivery processed late does not ask for a file Meta already dropped) more than `Media:DownloadWindowHours` (144, under Meta's 7 days) ago. Imported history counts from when it was stored, since its follow-up brings a fresh media id for an old message |
 | `failed` | `Failed` | Every attempt failed (`Media:MaxDownloadAttempts`, 8, backoff from `Media:RetryBaseSeconds`, 60 s, doubling to 6 h), another refusal, or no media id |
 | `purged` | `Purged` | The company's retention ran out and the copy was deleted |
 
@@ -562,7 +564,7 @@ Right after coexistence onboarding Meta can share **up to 180 days of the app's 
 - **Size:** a history delivery may hold thousands of messages. When it is received, a history the channel imports is **split into stored
   deliveries of at most 500 messages** (`WebhookPayloadRewriter`), each processed in its own short transaction (a 5,000-message chunk is ten
   deliveries; a re-delivery of the same body makes the same ten, so nothing is stored twice). `Webhooks:Processing:MaxHistoryMessagesPerDelivery`
-  (5000) stays as a safety bound. The body limit of the endpoint (`Webhooks:MaxBodyBytes`, 1 MiB) may need raising (up to 16 MiB) for big histories.
+  (5000) stays as a safety bound. A channel that imports its history has its own body limit, `Webhooks:HistoryImportMaxBodyBytes` (8 MiB by default, up to 16 MiB), while every other delivery keeps `Webhooks:MaxBodyBytes` (1 MiB): a chunk over the limit would be refused on every retry and never imported.
 - **Nothing of a history that is not imported is kept:** the raw delivery is reduced to its counts before it is stored (docs/WEBHOOKS.md,
   "What is kept of a raw delivery").
 - **Idempotency:** the same message id is stored once per channel, like any message.

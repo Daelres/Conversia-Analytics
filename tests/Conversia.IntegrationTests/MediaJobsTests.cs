@@ -247,14 +247,52 @@ public class MediaJobsTests
     }
 
     [Fact]
-    public async Task MediaReceivedTooLongAgo_IsExpired_WithoutAskingTheProvider()
+    public async Task MediaSentTooLongAgo_IsExpired_WithoutAskingTheProvider_EvenWhenItsDeliveryWasProcessedLate()
     {
+        // The window is the provider's, so it runs from when WhatsApp says the message was sent, not from when it was stored here.
         var (_, id, mediaId) = await ReceiveImageAsync(new MediaDownloadResult(MediaDownloadStatus.Downloaded, Jpeg, "image/jpeg"));
-        await ExecuteAsync($"""UPDATE "Messages" SET "CreatedAt" = now() - interval '7 days' WHERE "Id" = {id}""");
+        await ExecuteAsync($"""UPDATE "Messages" SET "SentAt" = now() - interval '7 days' WHERE "Id" = {id}""");
 
         await DownloadAllAsync();
 
         Assert.Equal(MediaStatus.Expired, (await MessageAsync(id)).MediaStatus);
+        Assert.DoesNotContain(mediaId, _host.Client.Asked);
+    }
+
+    [Fact]
+    public async Task ImportedHistoryMedia_IsNotExpiredByItsOldSendTime()
+    {
+        // A history follow-up brings a fresh media id for a message sent long ago (docs/MESSAGING.md, "History import").
+        var (_, id, _) = await ReceiveImageAsync(new MediaDownloadResult(MediaDownloadStatus.Downloaded, Jpeg, "image/jpeg"));
+        await ExecuteAsync($"""UPDATE "Messages" SET "SentAt" = now() - interval '60 days', "IsImported" = true WHERE "Id" = {id}""");
+
+        await DownloadAllAsync();
+
+        Assert.Equal(MediaStatus.Stored, (await MessageAsync(id)).MediaStatus);
+    }
+
+    [Theory]
+    [InlineData("Paused", null)]
+    [InlineData("Suspended", "Billing")]
+    public async Task TheMediaOfACompanyThatStillReceivesWebhooks_IsDownloaded(string status, string? cause)
+    {
+        var (f, id, _) = await ReceiveImageAsync(new MediaDownloadResult(MediaDownloadStatus.Downloaded, Jpeg, "image/jpeg"));
+        await ExecuteAsync($"""UPDATE "Tenants" SET "Status" = {status}, "SuspensionCause" = {cause} WHERE "Id" = {f.TenantId}""");
+
+        await DownloadAllAsync();
+
+        Assert.Equal(MediaStatus.Stored, (await MessageAsync(id)).MediaStatus);
+    }
+
+    [Fact]
+    public async Task TheMediaOfAManuallySuspendedCompany_Waits()
+    {
+        var (f, id, mediaId) = await ReceiveImageAsync(new MediaDownloadResult(MediaDownloadStatus.Downloaded, Jpeg, "image/jpeg"));
+        await ExecuteAsync($"""UPDATE "Tenants" SET "Status" = 'Suspended', "SuspensionCause" = 'Manual' WHERE "Id" = {f.TenantId}""");
+
+        await DownloadAllAsync();
+
+        Assert.Equal((MediaStatus.Pending, 0), ((await MessageAsync(id)).MediaStatus!.Value, (await MessageAsync(id)).MediaAttempts));
         Assert.DoesNotContain(mediaId, _host.Client.Asked);
     }
 
