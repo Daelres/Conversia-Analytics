@@ -486,6 +486,23 @@ public class AssistantTests
     }
 
     [Fact]
+    public async Task TheClaimToken_SurvivesTheDatabaseRoundTrip_EvenWithAClockFinerThanAMicrosecond()
+    {
+        using var c = await StartAsync();
+        var conversation = await SandboxConversationAsync(c);
+        // 7 ticks past a whole microsecond: PostgreSQL keeps microseconds, so an untruncated token would never match the stored claim.
+        var at = new DateTime((DateTime.UtcNow + AfterDelay).Ticks / 10 * 10 + 7, DateTimeKind.Utc);
+        var first = RunnerWith(o => o);
+
+        var stale = Assert.Single(await first.ClaimAsync(at), t => t.ConversationId == conversation.Id);
+        Assert.Equal((await StateAsync(conversation.Id))!.ClaimedUntil, stale.ClaimedUntil);
+        await CustomerWritesAsync(c, conversation.Id, "¿Y cuánto cuesta?");
+        await first.HandleClaimedAsync(stale, at);
+
+        Assert.Null((await StateAsync(conversation.Id))!.ClaimedUntil); // released at once, not after the lease
+    }
+
+    [Fact]
     public async Task ARun_ClaimsAtMostMaxParallelTimersAtOnce_SoNoClaimWaitsOutItsLease()
     {
         using var c = await StartAsync();
