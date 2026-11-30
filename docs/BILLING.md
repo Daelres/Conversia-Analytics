@@ -130,13 +130,17 @@ billing page and the link on the "pending account" page; an email reminder is le
 
 ## How it works
 
-- **The billing job** (`BillingJobService`, every `Billing:Job:IntervalSeconds` = 60 s, and at once when an event arrives). Each run:
+- **The billing job** (`BillingJobService`, every `Billing:Job:IntervalSeconds` = 60 s, and at once when an event arrives). Each run has three
+  independent steps: an error in one (a transient database error, say) is logged and never skips the others in that run; cancellation still
+  stops it. Each run:
   1. processes stored events (each claimed with `FOR UPDATE SKIP LOCKED`, transaction re-read from Wompi, applied; failures retried with
-     back-off up to 8 times, then `Failed`);
+     back-off up to 8 times, then `Failed`). When an event's outcome cannot be stored, it is logged, the next events go on, and the event is
+     processed again after its 2-minute lease (applying a re-read transaction is idempotent);
   2. takes the subscriptions whose `NextRunAt` passed and runs `BillingEngine.RunAsync` for each in its own scope. The engine locks the
      subscription with `FOR UPDATE SKIP LOCKED` (another instance holding it is skipped), decides (new period and charge, attempt to start,
      pending ones to poll, dunning step), commits, then calls Wompi **with no lock or transaction open**, then applies the answer under the lock.
-     Lifecycle changes of the company go through `ITenantBillingLifecycle` after the commit and are retried by the next run until recorded.
+     Lifecycle changes of the company go through `ITenantBillingLifecycle` after the commit and are retried by the next run until recorded;
+  3. lifts the billing suspension of companies whose subscription is cancelled (nothing is owed).
 - **Pending transactions** (Nequi waiting for the payer, PSE in progress) are polled every 2 minutes and also resolved by the events. A
   transaction whose creation timed out (no id) is looked up by reference after 2 minutes; after 24 h without a trace it counts as failed.
 - **Payment links** (PSE and every other method): one single-use Wompi link per open charge, valid 3 days (`Billing:PaymentLinkValidDays`),
