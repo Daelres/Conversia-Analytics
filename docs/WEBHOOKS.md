@@ -395,7 +395,8 @@ A review asked whether two ingestion workers that touch conversations A and B in
   `FindOpenAsync` is not there to order workers: it is there against the jobs below.
 - **Every other path that locks conversation rows never waits for one.** The job that closes idle conversations and the classification worker claim with
   `FOR UPDATE SKIP LOCKED` (a locked row is skipped, not waited for) and only write rows they hold. The manual outcome (`PUT .../opportunity`) takes one
-  conversation row and then its opportunity; assigning an advisor is a single `UPDATE` of one row. All of them take the **conversation row before its opportunity**, and nobody
+  conversation row and then its opportunity; assigning an advisor (`PUT .../advisor`) takes the same conversation row (`SELECT ... FOR UPDATE` in a
+  transaction) before it checks the advisor's branch and saves, so it decides on the row it writes. All of them take the **conversation row before its opportunity**, and nobody
   takes an opportunity row without holding its conversation, so there is no cycle: a path that waits (ingestion, a person's decision) waits for a path that does not.
 
 - **A person sending a message** (`POST /api/conversations/{id}/messages`, [`MESSAGING.md`](MESSAGING.md)) holds nothing while it calls the provider. To record the
@@ -513,6 +514,9 @@ a company that is not Active is sent to its pending page):
   arrived** ("Nunca ha llegado una entrega a esta línea" means the provider never called that line's webhook: check the registered URL, the secret and that the
   line is active). **Actualizar** reloads; **Actualizar solo: 5 s / 10 s / 30 s** adds a `<meta http-equiv="refresh">` (`?auto=10`; off by default; no
   JavaScript). **Marcar como vistos** (`?visto=<message id>`) flags the messages that arrive after it with "Nuevo", and the refresh keeps the mark.
+  The total above the list (and the pager) counts **at most 10,000 messages** (`RecentMessagesQuery.MaxCountedMessages`): a company with more gets
+  exactly 10,000 and the pages beyond them come back empty, so no page counts every message of the company. The last delivery per line reads the
+  index `IX_WebhookEvents_ChannelId_ReceivedAt` (one backward step per line, not every delivery).
 * **`/mensajes/eventos` ("Entregas del webhook")**: every delivery the lines received, including those that stored nothing: arrival time, line, status
   (Pendiente/Procesada/Fallida), outcome, messages stored, skipped and delivery receipts, attempts and the sanitized last error (secrets redacted, long
   numbers masked). A legend on the page explains each outcome. If your message is not in `/mensajes` but its delivery is here, the outcome says why

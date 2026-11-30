@@ -79,31 +79,44 @@ public class ConversationService : IConversationService
 
     public async Task<ConversationListItem> AssignAdvisorAsync(Guid id, AssignAdvisorRequest request, Guid? actingUserId = null, CancellationToken cancellationToken = default)
     {
-        var conversation = await _conversations.GetForUpdateAsync(id, cancellationToken) ?? throw new ConversationNotFoundException();
         var now = _timeProvider.GetUtcNow().UtcDateTime;
 
-        if (request.AdvisorId is { } advisorId)
-        {
-            // An advisor of another tenant is invisible through the query filter, so it fails exactly like an unknown id.
-            var advisor = await _advisors.GetByIdAsync(advisorId, cancellationToken) ?? throw new DomainException(UnknownAdvisorMessage);
-            if (advisor.BranchId != conversation.BranchId)
-            {
-                throw new DomainException(AdvisorOtherBranchMessage);
-            }
+        // An advisor of another tenant is invisible through the query filter, so it fails exactly like an unknown id. Read before the lock
+        // (the advisor is not what the lock protects); judged inside it, so a missing conversation is still a 404 first.
+        var advisor = request.AdvisorId is { } advisorId ? await _advisors.GetByIdAsync(advisorId, cancellationToken) : null;
 
-            if (!advisor.IsActive)
-            {
-                throw new DomainException(AdvisorInactiveMessage);
-            }
+        // The read-check-save runs under the lock of the conversation row (SELECT ... FOR UPDATE in a transaction), the lock every other
+        // writer of the conversation takes first (ingestion, the closer, the classifiers), so the branch check sees the row that is saved.
+        _ = await _conversations.ChangeOpportunityAsync(
+                id,
+                (conversation, _) =>
+                {
+                    if (request.AdvisorId is null)
+                    {
+                        conversation.UnassignAdvisor(actingUserId, now);
+                        return;
+                    }
 
-            conversation.AssignAdvisor(advisorId, actingUserId, now);
-        }
-        else
-        {
-            conversation.UnassignAdvisor(actingUserId, now);
-        }
+                    if (advisor is null)
+                    {
+                        throw new DomainException(UnknownAdvisorMessage);
+                    }
 
-        await _conversations.UpdateAsync(conversation, cancellationToken);
+                    if (advisor.BranchId != conversation.BranchId)
+                    {
+                        throw new DomainException(AdvisorOtherBranchMessage);
+                    }
+
+                    if (!advisor.IsActive)
+                    {
+                        throw new DomainException(AdvisorInactiveMessage);
+                    }
+
+                    conversation.AssignAdvisor(advisor.Id, actingUserId, now);
+                },
+                cancellationToken)
+            ?? throw new ConversationNotFoundException();
+
         return await _queries.GetSummaryAsync(id, cancellationToken) ?? throw new ConversationNotFoundException();
     }
 

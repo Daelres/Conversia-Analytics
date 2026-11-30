@@ -2220,6 +2220,9 @@ namespace Conversia.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("TenantId", "SentAt");
 
+                    b.HasIndex(new[] { "UpdatedAt", "TenantId" }, "IX_Messages_MediaFailed")
+                        .HasFilter("\"MediaStatus\" = 'Failed'");
+
                     b.HasIndex(new[] { "MediaNextAttemptAt" }, "IX_Messages_MediaPending")
                         .HasFilter("\"MediaStatus\" = 'Pending'");
 
@@ -3214,6 +3217,9 @@ namespace Conversia.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("ChannelId", "BodyHash")
                         .IsUnique();
+
+                    b.HasIndex("ChannelId", "ReceivedAt")
+                        .IsDescending(false, true);
 
                     b.HasIndex("NextAttemptAt", "ReceivedAt")
                         .HasFilter("\"Status\" = 'Pending'");

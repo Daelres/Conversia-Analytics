@@ -3,7 +3,11 @@ using System.Net.Http.Json;
 using Conversia.Application.DTOs;
 using Conversia.Application.DTOs.Conversations;
 using Conversia.Domain.Enums;
+using Conversia.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 using static Conversia.IntegrationTests.TestHelpers;
 
 namespace Conversia.IntegrationTests;
@@ -388,6 +392,53 @@ public class ConversationsApiTests
         var cleared = await client.PutAsJsonAsync($"{Url}/{seeded.ConversationId}/advisor", new { advisorId = (Guid?)null });
         Assert.Equal(HttpStatusCode.OK, cleared.StatusCode);
         Assert.Null((await LoadAsync(_factory.Services, seeded.ConversationId)).Conversation.AdvisorId);
+    }
+
+    [Fact]
+    public async Task AssignAdvisor_WaitsForTheConversationRowLock_BeforeReadingTheConversation()
+    {
+        using var f = await NewTenantAsync();
+        var seeded = await SeedAsync(f, D0);
+        var advisor = await CreateAdvisorAsync(f.Tenant.Owner.Client, f.Branch.Id);
+
+        // Another writer (the classifier, the closer, ingestion) holds the conversation row, the lock every writer takes first.
+        using var scope = _factory.Services.CreateScope();
+        var other = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        await using var holder = await other.Database.BeginTransactionAsync();
+        await other.Database.ExecuteSqlAsync($"SELECT 1 FROM \"Conversations\" WHERE \"Id\" = {seeded.ConversationId} FOR UPDATE");
+
+        var assignment = f.Tenant.Owner.Client.PutAsJsonAsync($"{Url}/{seeded.ConversationId}/advisor", new { advisorId = advisor.Id });
+
+        // The assignment queues on the locking read itself, not on its final UPDATE: it decides on the row the other writer leaves.
+        await WaitUntilALockingReadOfConversationsWaitsAsync();
+        Assert.False(assignment.IsCompleted);
+
+        await holder.CommitAsync();
+        var response = await assignment.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(advisor.Id, (await LoadAsync(_factory.Services, seeded.ConversationId)).Conversation.AdvisorId);
+    }
+
+    // Polls the server (not the clock) until a session waits for a row lock in a SELECT ... FOR UPDATE on Conversations; bounded.
+    private async Task WaitUntilALockingReadOfConversationsWaitsAsync()
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        await using var connection = new NpgsqlConnection(_factory.ServerConnectionString);
+        await connection.OpenAsync();
+        while (DateTime.UtcNow < deadline)
+        {
+            await using var command = new NpgsqlCommand(
+                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%FOR UPDATE%' AND query LIKE '%\"Conversations\"%' AND query NOT LIKE '%pg_stat_activity%'",
+                connection);
+            if ((long)(await command.ExecuteScalarAsync())! > 0)
+            {
+                return;
+            }
+
+            await Task.Delay(20);
+        }
+
+        throw new TimeoutException("The assignment never waited for the conversation row lock in a locking read.");
     }
 
     [Fact]

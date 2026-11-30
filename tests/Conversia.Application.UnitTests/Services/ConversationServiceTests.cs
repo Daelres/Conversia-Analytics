@@ -29,7 +29,12 @@ public class ConversationServiceTests
     private Conversation StoredConversation()
     {
         var conversation = Conversation.Start(_tenant, Guid.NewGuid(), Guid.NewGuid(), _branch, Now, ConversationSource.Organic);
-        _conversations.Setup(r => r.GetForUpdateAsync(conversation.Id, It.IsAny<CancellationToken>())).ReturnsAsync(conversation);
+        // The assignment runs under the conversation row lock: the repository hands the locked conversation to the change.
+        var opportunity = Opportunity.Open(_tenant, conversation.Id);
+        _conversations
+            .Setup(r => r.ChangeOpportunityAsync(conversation.Id, It.IsAny<Action<Conversation, Opportunity>>(), It.IsAny<CancellationToken>()))
+            .Callback<Guid, Action<Conversation, Opportunity>, CancellationToken>((_, change, _) => change(conversation, opportunity))
+            .ReturnsAsync(opportunity);
         _queries.Setup(q => q.GetSummaryAsync(conversation.Id, It.IsAny<CancellationToken>())).ReturnsAsync(new ConversationListItem { Id = conversation.Id });
         return conversation;
     }
@@ -103,7 +108,9 @@ public class ConversationServiceTests
         await CreateSut().AssignAdvisorAsync(conversation.Id, new AssignAdvisorRequest { AdvisorId = advisor.Id });
 
         Assert.Equal(advisor.Id, conversation.AdvisorId);
-        _conversations.Verify(r => r.UpdateAsync(conversation, It.IsAny<CancellationToken>()), Times.Once);
+        _conversations.Verify(
+            r => r.ChangeOpportunityAsync(conversation.Id, It.IsAny<Action<Conversation, Opportunity>>(), It.IsAny<CancellationToken>()), Times.Once);
+        _conversations.Verify(r => r.GetForUpdateAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -116,8 +123,7 @@ public class ConversationServiceTests
             () => CreateSut().AssignAdvisorAsync(conversation.Id, new AssignAdvisorRequest { AdvisorId = advisor.Id }));
 
         Assert.Equal(ConversationService.AdvisorOtherBranchMessage, ex.Message);
-        Assert.Null(conversation.AdvisorId);
-        _conversations.Verify(r => r.UpdateAsync(It.IsAny<Conversation>(), It.IsAny<CancellationToken>()), Times.Never);
+        Assert.Null(conversation.AdvisorId); // the change threw inside the locked transaction, so the repository saves nothing
     }
 
     [Fact]
@@ -140,7 +146,8 @@ public class ConversationServiceTests
         await CreateSut().AssignAdvisorAsync(conversation.Id, new AssignAdvisorRequest { AdvisorId = null });
 
         Assert.Null(conversation.AdvisorId);
-        _conversations.Verify(r => r.UpdateAsync(conversation, It.IsAny<CancellationToken>()), Times.Once);
+        _conversations.Verify(
+            r => r.ChangeOpportunityAsync(conversation.Id, It.IsAny<Action<Conversation, Opportunity>>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]

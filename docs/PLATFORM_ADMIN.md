@@ -249,7 +249,9 @@ administrator looks at `/admin/monitoreo`. Thresholds are configuration (`Platfo
 | `media_failures` | Received media whose every download attempt failed in the last 24 hours. Counts in `backlog.filesPending` and `backlog.fileFailures24h`; the deletion queue of stored objects in `backlog.fileDeletionsQueued` and `backlog.oldestFileDeletionSeconds` (counts only). | |
 | `llm_batches_failed` | A Message Batch of the night analysis failed in the last 24 hours (could not be sent, abandoned, or unreadable after its expiry): its conversations take the synchronous path. | |
 
-Every monitoring statement runs with a 10-second command timeout, and each list (silent companies, companies with the AI used up, errors)
+Every monitoring statement runs with a 10-second command timeout (the assistant's counts too; the request's own timeout is put back afterwards),
+and the failed downloads of the last 24 hours are counted on the partial index `IX_Messages_MediaFailed` (`UpdatedAt`, `TenantId` where
+`MediaStatus = 'Failed'`), which serves the platform's count and a company's, so no load scans every message. Each list (silent companies, companies with the AI used up, errors)
 is one statement that also returns its total. The platform overview is cached in each API process for `PlatformMonitoring:OverviewCacheSeconds`
 (20 s by default, 0 to 300; 0 turns it off): it is the same for every administrator and holds nothing of a single company. A company's view is
 never cached.

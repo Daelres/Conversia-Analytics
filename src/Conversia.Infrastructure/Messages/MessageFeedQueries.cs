@@ -44,7 +44,9 @@ public sealed class MessageFeedQueries(ApplicationDbContext db) : IMessageFeedQu
             query = query.Where(m => m.SentAt > anchorTime || (m.SentAt == anchorTime && m.Id.CompareTo(afterId) > 0));
         }
 
-        var total = await query.CountAsync(cancellationToken);
+        // Counted up to the limit, never every message of the company: the count stops after CountLimit rows of the (TenantId, SentAt) index.
+        // The same bound keeps the OFFSET of a page under it.
+        var total = await query.Take(filter.CountLimit).CountAsync(cancellationToken);
         if (total == 0 || (long)(filter.Page - 1) * filter.PageSize >= total)
         {
             return ([], total);
@@ -112,7 +114,9 @@ public sealed class MessageFeedQueries(ApplicationDbContext db) : IMessageFeedQu
                 DisplayPhoneNumber = ch.DisplayPhoneNumber,
                 IsActive = ch.IsActive,
                 BranchName = db.Branches.Where(b => b.Id == ch.BranchId).Select(b => b.Name).FirstOrDefault(),
-                LastDeliveryAt = db.WebhookEvents.Where(e => e.ChannelId == ch.Id).Max(e => (DateTime?)e.ReceivedAt),
+                // ORDER BY ... LIMIT 1 per line: one backward step on IX_WebhookEvents_ChannelId_ReceivedAt, never every delivery of the line.
+                LastDeliveryAt = db.WebhookEvents.Where(e => e.ChannelId == ch.Id)
+                    .OrderByDescending(e => e.ReceivedAt).Select(e => (DateTime?)e.ReceivedAt).FirstOrDefault(),
             })
             .ToListAsync(cancellationToken);
 
