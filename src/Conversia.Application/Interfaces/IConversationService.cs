@@ -13,6 +13,15 @@ public interface IConversationService
     Task<ConversationDetailResponse> GetAsync(Guid id, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Like <see cref="GetAsync"/>, with an older page of messages when <paramref name="before"/> is given: the newest
+    /// <see cref="ConversationDetailResponse.MaxMessages"/> strictly older than that message of this conversation. A message that is not of this
+    /// conversation (another one, another company's, unknown) is <see cref="Exceptions.ConversationNotFoundException"/>.
+    /// </summary>
+    /// <remarks>The default serves the newest page only; <see cref="Services.ConversationService"/> implements paging.</remarks>
+    Task<ConversationDetailResponse> GetPageAsync(Guid id, Guid? before, CancellationToken cancellationToken = default)
+        => before is null ? GetAsync(id, cancellationToken) : throw new NotSupportedException("Paging back is not implemented by this service.");
+
+    /// <summary>
     /// Assigns the advisor, or unassigns with a null id. The advisor must exist in the tenant, be active and work at the branch of the
     /// conversation, otherwise a <see cref="Domain.Exceptions.DomainException"/> (400). Throws <see cref="Exceptions.ConversationNotFoundException"/>.
     /// <paramref name="actingUserId"/> is the user who does it, recorded on the conversation (<c>AdvisorAssignedBy</c>).
@@ -49,5 +58,7 @@ public interface IConversationQueries
 
     Task<ConversationListItem?> GetSummaryAsync(Guid id, CancellationToken cancellationToken = default);
 
-    Task<ConversationDetailResponse?> GetDetailAsync(Guid id, CancellationToken cancellationToken = default);
+    /// <param name="before">A message of the conversation: only messages strictly older than it (by sent time, creation time, id). Null:
+    /// the newest. Null is returned for a missing conversation and for a message that is not of it.</param>
+    Task<ConversationDetailResponse?> GetDetailAsync(Guid id, Guid? before, CancellationToken cancellationToken = default);
 }

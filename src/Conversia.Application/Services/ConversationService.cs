@@ -59,9 +59,12 @@ public class ConversationService : IConversationService
         };
     }
 
-    public async Task<ConversationDetailResponse> GetAsync(Guid id, CancellationToken cancellationToken = default)
+    public Task<ConversationDetailResponse> GetAsync(Guid id, CancellationToken cancellationToken = default)
+        => GetPageAsync(id, before: null, cancellationToken);
+
+    public async Task<ConversationDetailResponse> GetPageAsync(Guid id, Guid? before, CancellationToken cancellationToken = default)
     {
-        var detail = await _queries.GetDetailAsync(id, cancellationToken) ?? throw new ConversationNotFoundException();
+        var detail = await _queries.GetDetailAsync(id, before, cancellationToken) ?? throw new ConversationNotFoundException();
         StampWindow([detail]);
         return detail;
     }

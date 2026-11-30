@@ -71,6 +71,9 @@ internal sealed class ConversationsStub
     /// <summary>The messages of the conversation the detail page opens, oldest first.</summary>
     public IReadOnlyList<MessageResponse>? Messages { get; set; }
 
+    /// <summary>What the detail says about older messages (<see cref="ConversationDetailResponse.HasOlderMessages"/>).</summary>
+    public bool HasOlderMessages { get; set; }
+
     /// <summary>When the AI last updated the conversation (<see cref="ConversationDetailResponse.AiAnalyzedAt"/>); null: never.</summary>
     public DateTime? AiAnalyzedAt { get; set; }
 
@@ -194,6 +197,7 @@ internal sealed class ConversationsStub
         var messages = (Messages ?? DefaultMessages(item)).Concat(Sent).ToList();
         var detail = ToDetail(item, messages);
         detail.AiAnalyzedAt = AiAnalyzedAt;
+        detail.HasOlderMessages = HasOlderMessages;
 
         // The window as the API stamps it (docs/MESSAGING.md): open unless a test closes it.
         detail.LastInboundAt = DateTime.UtcNow.AddHours(WindowOpen ? -1 : -30);

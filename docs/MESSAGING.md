@@ -344,9 +344,15 @@ the user), unassigned, branch. While the company is in sandbox mode it shows the
   (before the detail, so a change in between costs one extra refresh instead of being missed) and draws it as `data-version`, and
   `/conversaciones/{id}/version` answers the same string. So any change the API records on the conversation (`UpdatedAt`: an advisor
   assigned, the assistant taking over or handing off) refreshes an open page, not only a message, the status or the window.
-- **The conversation page shows the newest messages.** `GET /api/conversations/{id}` returns at most the newest 2,000
-  (`ConversationDetailResponse.MaxMessages`), in time order; a longer chat says "Se muestran los últimos N de M mensajes". Paging back to
-  older messages is not available yet.
+- **The conversation page shows the newest messages, and pages back.** `GET /api/conversations/{id}` returns at most the newest 2,000
+  (`ConversationDetailResponse.MaxMessages`), in time order, with `hasOlderMessages`. `?before={messageId}` returns the newest 2,000
+  strictly older than that message (by sent time, creation time, id, the chat's own order, so no message is skipped or repeated); a
+  message that is not of this conversation (another one, another company's, unknown) is the same `404` as an unknown conversation. In the
+  Web, `/conversaciones/{id}?antes={messageId}` shows that page: "Ver mensajes anteriores" (only when older messages exist) links to the
+  page before the first message shown, and an older page says so and links back with "Volver a los mensajes recientes". A longer chat's
+  newest page says "Se muestran los últimos N de M mensajes". **An older page is not polled** (its chat card carries no
+  `data-version-url`, so `inbox.js` leaves it alone and it is never swapped for the newest messages) and sends no read receipt; the newest
+  page behaves as before.
 - **The Web polls.** `wwwroot/js/inbox.js` asks `/bandeja/lista` every `Inbox:PollIntervalSeconds` (5) with the last `ETag`; the Web
   passes it to the API, so an unchanged inbox is a `304` end to end and nothing is rendered. An open conversation asks
   `/conversaciones/{id}/version`; when it changed the script refetches the page and replaces the chat. **A composer is replaced only while

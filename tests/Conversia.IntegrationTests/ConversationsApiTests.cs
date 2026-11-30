@@ -266,6 +266,59 @@ public class ConversationsApiTests
     }
 
     [Fact]
+    public async Task PagingBack_ReturnsTheMessagesBeforeTheGivenOne_AndSaysWhetherOlderOnesExist()
+    {
+        using var f = await NewTenantAsync();
+        var total = ConversationDetailResponse.MaxMessages + 3;
+        var seeded = await SeedAsync(f, D0, Enumerable.Range(0, total).Select(i => i % 2 == 0 ? In(i, $"m{i}") : Out(i, $"m{i}")).ToArray());
+        var newest = (await f.Tenant.Owner.Client.GetFromJsonAsync<ConversationDetailResponse>($"{Url}/{seeded.ConversationId}"))!;
+        Assert.True(newest.HasOlderMessages);
+
+        var older = (await f.Tenant.Owner.Client.GetFromJsonAsync<ConversationDetailResponse>($"{Url}/{seeded.ConversationId}?before={newest.Messages[0].Id}"))!;
+
+        Assert.Equal(["m0", "m1", "m2"], older.Messages.Select(m => m.Text));
+        Assert.False(older.HasOlderMessages);
+        Assert.Equal(total, older.MessageCount);
+
+        // A message in the middle: the page ends right before it, still in time order, and older ones remain.
+        var middle = (await f.Tenant.Owner.Client.GetFromJsonAsync<ConversationDetailResponse>($"{Url}/{seeded.ConversationId}?before={newest.Messages[^1].Id}"))!;
+        Assert.Equal(ConversationDetailResponse.MaxMessages, middle.Messages.Count);
+        Assert.Equal($"m{total - 2}", middle.Messages[^1].Text);
+        Assert.Equal("m2", middle.Messages[0].Text);
+        Assert.True(middle.HasOlderMessages);
+    }
+
+    [Fact]
+    public async Task AShortConversation_HasNoOlderMessages()
+    {
+        using var f = await NewTenantAsync();
+        var seeded = await SeedAsync(f, D0, In(0, "uno"), Out(60, "dos"));
+
+        var detail = (await f.Tenant.Owner.Client.GetFromJsonAsync<ConversationDetailResponse>($"{Url}/{seeded.ConversationId}"))!;
+
+        Assert.Equal(["uno", "dos"], detail.Messages.Select(m => m.Text));
+        Assert.False(detail.HasOlderMessages);
+    }
+
+    [Fact]
+    public async Task PagingBack_FromAMessageThatIsNotOfThisConversation_Is404()
+    {
+        using var f = await NewTenantAsync();
+        using var other = await NewTenantAsync();
+        var seeded = await SeedAsync(f, D0, In(0, "a"), In(1, "b"));
+        var sibling = await SeedAsync(f, D0.AddHours(1), In(0, "otra"));
+        var foreign = await SeedAsync(other, D0, In(0, "ajena"));
+        var siblingMessage = (await f.Tenant.Owner.Client.GetFromJsonAsync<ConversationDetailResponse>($"{Url}/{sibling.ConversationId}"))!.Messages[0].Id;
+        var foreignMessage = (await other.Tenant.Owner.Client.GetFromJsonAsync<ConversationDetailResponse>($"{Url}/{foreign.ConversationId}"))!.Messages[0].Id;
+
+        foreach (var before in new[] { siblingMessage, foreignMessage, Guid.NewGuid() })
+        {
+            var response = await f.Tenant.Owner.Client.GetAsync($"{Url}/{seeded.ConversationId}?before={before}");
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        }
+    }
+
+    [Fact]
     public async Task AMessageWithoutText_ShowsANullText()
     {
         using var f = await NewTenantAsync();

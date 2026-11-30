@@ -202,13 +202,36 @@ public class ConversationServiceTests
     public async Task Detail_SaysWhetherTheWindowIsOpenAsOfTheAnswer(int hoursSinceCustomer, bool open, bool closingSoon)
     {
         var id = Guid.NewGuid();
-        _queries.Setup(q => q.GetDetailAsync(id, It.IsAny<CancellationToken>()))
+        _queries.Setup(q => q.GetDetailAsync(id, null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ConversationDetailResponse { Id = id, LastInboundAt = Now.AddHours(hoursSinceCustomer) });
 
         var detail = await CreateSut().GetAsync(id);
 
         Assert.Equal((open, closingSoon), (detail.WindowOpen, detail.WindowClosingSoon));
         Assert.Equal(Now.AddHours(hoursSinceCustomer + 24), detail.WindowClosesAt);
+    }
+
+    [Fact]
+    public async Task AnOlderPage_PassesTheCursorToTheQuery_AndStampsTheWindow()
+    {
+        var id = Guid.NewGuid();
+        var before = Guid.NewGuid();
+        _queries.Setup(q => q.GetDetailAsync(id, before, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ConversationDetailResponse { Id = id, LastInboundAt = Now.AddHours(-1), HasOlderMessages = true });
+
+        var detail = await CreateSut().GetPageAsync(id, before);
+
+        Assert.True(detail.HasOlderMessages);
+        Assert.True(detail.WindowOpen);
+    }
+
+    [Fact]
+    public async Task AnOlderPage_FromAMessageThatIsNotOfTheConversation_IsNotFound()
+    {
+        var id = Guid.NewGuid();
+        _queries.Setup(q => q.GetDetailAsync(id, It.IsAny<Guid?>(), It.IsAny<CancellationToken>())).ReturnsAsync((ConversationDetailResponse?)null);
+
+        await Assert.ThrowsAsync<ConversationNotFoundException>(() => CreateSut().GetPageAsync(id, Guid.NewGuid()));
     }
 
     [Fact]

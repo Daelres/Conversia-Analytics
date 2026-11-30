@@ -72,11 +72,22 @@ else if (!Redirected)
             <div class="stack">
                 @if (_conversation is not null)
                 {
+                    @* An older page (?antes=) is not polled and sends no read receipt: inbox.js only polls a card with data-version-url, so it never
+                       swaps the older messages for the newest ones. *@
                     <Card Title="Chat" Subtitle="@ChatSubtitle" IconName="message" data-testid="chat-card"
-                          data-version-url="@($"/conversaciones/{Id}/version")" data-version="@(_version ?? ConversationVersion.Of(_conversation.MessageCount, _conversation.Status, _conversation.WindowOpen))"
-                          data-read-url="@(_readReceipts && CanManage && _conversation.AwaitingReply ? $"/conversaciones/{Id}/leido" : null)">
+                          data-version-url="@(Antes is null ? $"/conversaciones/{Id}/version" : null)" data-version="@(_version ?? ConversationVersion.Of(_conversation.MessageCount, _conversation.Status, _conversation.WindowOpen))"
+                          data-read-url="@(Antes is null && _readReceipts && CanManage && _conversation.AwaitingReply ? $"/conversaciones/{Id}/leido" : null)">
+                        @if (_conversation.HasOlderMessages && _conversation.Messages.Count > 0)
+                        {
+                            <p><a class="btn btn--ghost btn--sm" href="@($"{ConversationLinks.Detail(Id)}?antes={_conversation.Messages[0].Id}")" data-testid="chat-older"><Icon Name="arrow-left" Class="icon--sm" />Ver mensajes anteriores</a></p>
+                        }
                         <ChatThread Messages="_conversation.Messages" ToLocal="TimeZone.ToLocal" ConversationId="Id" />
-                        @if (_conversation.MessageCount > _conversation.Messages.Count)
+                        @if (Antes is not null)
+                        {
+                            <p class="muted" data-testid="chat-truncated">Estás viendo mensajes anteriores (@MetricsFormat.Whole(_conversation.Messages.Count) de @MetricsFormat.Whole(_conversation.MessageCount)).</p>
+                            <p><a class="btn btn--secondary btn--sm" href="@ConversationLinks.Detail(Id)" data-testid="chat-newest"><Icon Name="arrow-right" Class="icon--sm" />Volver a los mensajes recientes</a></p>
+                        }
+                        else if (_conversation.MessageCount > _conversation.Messages.Count)
                         {
                             <p class="muted" data-testid="chat-truncated">Se muestran los últimos @MetricsFormat.Whole(_conversation.Messages.Count) de @MetricsFormat.Whole(_conversation.MessageCount) mensajes.</p>
                         }
@@ -281,6 +292,10 @@ else if (!Redirected)
     [SupplyParameterFromQuery(Name = "plantilla")]
     public string? Plantilla { get; set; }
 
+    /// <summary>An older page of the chat: the messages before this one (a message id of the conversation); null: the newest.</summary>
+    [SupplyParameterFromQuery(Name = "antes")]
+    public Guid? Antes { get; set; }
+
     private AssignAdvisorInput? _assign;
     private OutcomeInput? _outcome;
 
@@ -433,10 +448,14 @@ else if (!Redirected)
         // The page's script polls the API's version and reloads the chat when it differs from the one drawn (docs/MESSAGING.md, "Inbox").
         // It is read before the detail: a change in between then costs one extra refresh instead of being missed. Best effort: without it
         // the page draws a local version, which the first poll replaces with a refresh.
-        var version = await Api.GetConversationVersionAsync(Token!, Id);
-        _version = version.IsSuccess ? version.Value!.Version : null;
+        // An older page (?antes=) is not polled, so it needs no version.
+        if (Antes is null)
+        {
+            var version = await Api.GetConversationVersionAsync(Token!, Id);
+            _version = version.IsSuccess ? version.Value!.Version : null;
+        }
 
-        var detailTask = Api.GetConversationAsync(Token!, Id);
+        var detailTask = Api.GetConversationAsync(Token!, Id, Antes);
         await Task.WhenAll(detailTask, profileTask, advisorsTask);
 
         if (await TryFailAsync(detailTask.Result, profileTask.Result))

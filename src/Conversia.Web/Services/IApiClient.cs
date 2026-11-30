@@ -64,7 +64,8 @@ public interface IApiClient
 
     Task<ApiResult<PagedResponse<ConversationListItem>>> GetConversationsAsync(string token, ConversationQuery query, CancellationToken cancellationToken = default);
 
-    Task<ApiResult<ConversationDetailResponse>> GetConversationAsync(string token, Guid id, CancellationToken cancellationToken = default);
+    /// <param name="before">A message of the conversation: the page of messages before it (<c>?before=</c>). Null: the newest messages.</param>
+    Task<ApiResult<ConversationDetailResponse>> GetConversationAsync(string token, Guid id, Guid? before = null, CancellationToken cancellationToken = default);
 
     /// <summary><c>PUT /api/conversations/{id}/advisor</c>; a null <see cref="AssignAdvisorRequest.AdvisorId"/> leaves the conversation unassigned.</summary>
     Task<ApiResult<ConversationListItem>> AssignAdvisorAsync(string token, Guid id, AssignAdvisorRequest request, CancellationToken cancellationToken = default);

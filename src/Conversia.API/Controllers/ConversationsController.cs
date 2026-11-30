@@ -38,11 +38,15 @@ public class ConversationsController : ControllerBase
     public async Task<ActionResult<PagedResponse<ConversationListItem>>> GetConversations([FromQuery] ConversationQuery query, CancellationToken cancellationToken)
         => Ok(await _conversations.ListAsync(query, cancellationToken));
 
-    /// <summary>One conversation with its opportunity and its messages (text included: it is the tenant's own data), oldest first.</summary>
+    /// <summary>
+    /// One conversation with its opportunity and its newest messages (text included: it is the tenant's own data), in time order. With
+    /// <c>before</c> (a message id of this conversation), the newest messages strictly older than it; <c>hasOlderMessages</c> says whether
+    /// there are more. A message that is not of this conversation is the same 404 as an unknown conversation.
+    /// </summary>
     [HttpGet("{id:guid}")]
     [Authorize(Policy = nameof(Permission.ConversationsView))]
-    public async Task<ActionResult<ConversationDetailResponse>> GetConversation(Guid id, CancellationToken cancellationToken)
-        => Ok(await _conversations.GetAsync(id, cancellationToken));
+    public async Task<ActionResult<ConversationDetailResponse>> GetConversation(Guid id, [FromQuery] Guid? before, CancellationToken cancellationToken)
+        => Ok(await _conversations.GetPageAsync(id, before, cancellationToken));
 
     /// <summary>Assigns the advisor of the conversation (an advisor of its branch), or unassigns with <c>{"advisorId": null}</c>.</summary>
     [HttpPut("{id:guid}/advisor")]

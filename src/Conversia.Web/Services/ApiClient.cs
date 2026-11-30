@@ -114,8 +114,8 @@ public sealed class ApiClient : IApiClient
     public Task<ApiResult<PagedResponse<ConversationListItem>>> GetConversationsAsync(string token, ConversationQuery query, CancellationToken cancellationToken = default)
         => SendAsync<PagedResponse<ConversationListItem>>(HttpMethod.Get, "api/conversations" + ConversationsQueryString.Build(query), token, body: null, response => response.Items is not null, cancellationToken);
 
-    public Task<ApiResult<ConversationDetailResponse>> GetConversationAsync(string token, Guid id, CancellationToken cancellationToken = default)
-        => SendAsync<ConversationDetailResponse>(HttpMethod.Get, $"api/conversations/{id}", token, body: null, response => response.Messages is not null && response.Contact is not null && response.Opportunity is not null, cancellationToken);
+    public Task<ApiResult<ConversationDetailResponse>> GetConversationAsync(string token, Guid id, Guid? before = null, CancellationToken cancellationToken = default)
+        => SendAsync<ConversationDetailResponse>(HttpMethod.Get, before is { } cursor ? $"api/conversations/{id}?before={cursor}" : $"api/conversations/{id}", token, body: null, response => response.Messages is not null && response.Contact is not null && response.Opportunity is not null, cancellationToken);
 
     public Task<ApiResult<ConversationListItem>> AssignAdvisorAsync(string token, Guid id, AssignAdvisorRequest request, CancellationToken cancellationToken = default)
         => SendAsync<ConversationListItem>(HttpMethod.Put, $"api/conversations/{id}/advisor", token, request, isUsable: null, cancellationToken);
