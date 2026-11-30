@@ -245,6 +245,23 @@ public class ConversationsApiTests
     }
 
     [Fact]
+    public async Task ALongConversation_ReturnsTheNewestMessages_StillInTimeOrder()
+    {
+        using var f = await NewTenantAsync();
+        var total = ConversationDetailResponse.MaxMessages + 3;
+        var seeded = await SeedAsync(f, D0, Enumerable.Range(0, total).Select(i => i % 2 == 0 ? In(i, $"m{i}") : Out(i, $"m{i}")).ToArray());
+
+        var detail = (await f.Tenant.Owner.Client.GetFromJsonAsync<ConversationDetailResponse>($"{Url}/{seeded.ConversationId}"))!;
+
+        // The oldest three are left out, not the newest: the chat must end with what the customer said last.
+        Assert.Equal(ConversationDetailResponse.MaxMessages, detail.Messages.Count);
+        Assert.Equal(total, detail.MessageCount);
+        Assert.Equal("m3", detail.Messages[0].Text);
+        Assert.Equal($"m{total - 1}", detail.Messages[^1].Text);
+        Assert.Equal(detail.Messages.OrderBy(m => m.SentAt).Select(m => m.Id), detail.Messages.Select(m => m.Id));
+    }
+
+    [Fact]
     public async Task AMessageWithoutText_ShowsANullText()
     {
         using var f = await NewTenantAsync();

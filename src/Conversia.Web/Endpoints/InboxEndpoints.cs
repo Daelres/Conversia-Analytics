@@ -106,9 +106,11 @@ public static class InboxEndpoints
             return Results.Unauthorized();
         }
 
+        // The API's version as is: it moves with anything recorded on the conversation (an advisor assigned, the assistant taking over),
+        // which the message count, the status and the window alone do not show. The page draws the same string (ConversationDetail).
         var result = await api.GetConversationVersionAsync(token, id, cancellationToken);
         return result.IsSuccess
-            ? Results.Json(new { version = ConversationVersion.Of(result.Value!.MessageCount, result.Value.Status, result.Value.WindowOpen) })
+            ? Results.Json(new { version = result.Value!.Version })
             : StatusOf(result.Status);
     }
 

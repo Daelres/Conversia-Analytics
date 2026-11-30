@@ -2,7 +2,9 @@ using Conversia.Application.DTOs.Sandbox;
 using Conversia.Web.Authentication;
 using Conversia.Web.Http;
 using Conversia.Web.Services;
+using System.Buffers;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
 using Microsoft.Net.Http.Headers;
 
 namespace Conversia.Web.Endpoints;
@@ -29,7 +31,8 @@ public static class MediaEndpoints
     // The headers worth passing on; anything else of the API's answer stays there.
     private static readonly string[] PassedContentHeaders = [HeaderNames.ContentType, HeaderNames.ContentLength, HeaderNames.ContentRange, HeaderNames.ContentDisposition];
 
-    private static async Task FileAsync(HttpContext context, IApiClient api, Guid id, Guid messageId, CancellationToken cancellationToken)
+    private static async Task FileAsync(
+        HttpContext context, IApiClient api, IOptions<ApiOptions> options, ILoggerFactory loggers, Guid id, Guid messageId, CancellationToken cancellationToken)
     {
         var token = await context.GetApiTokenAsync();
         if (token is null)
@@ -67,7 +70,51 @@ public static class MediaEndpoints
         
         context.Response.Headers[HeaderNames.CacheControl] = "private, max-age=300";
         await using var body = await response.Content.ReadAsStreamAsync(cancellationToken);
-        await body.CopyToAsync(context.Response.Body, cancellationToken);
+        if (!await CopyAsync(body, context.Response.Body, TimeSpan.FromSeconds(options.Value.TimeoutSeconds), cancellationToken))
+        {
+            // The API stopped sending in the middle of the file: the browser gets a cut connection (its download fails) rather than a request
+            // that stays open for ever.
+            loggers.CreateLogger(typeof(MediaEndpoints).FullName!).LogWarning(
+                "The media of a message stalled: no bytes from the API for {IdleSeconds} s; the download was cut off", options.Value.TimeoutSeconds);
+            context.Abort();
+        }
+    }
+
+    // Copies the API's body to the browser, giving up when the API sends nothing for idleLimit (Api:TimeoutSeconds, the limit of every read
+    // call). Only the wait for the API counts: a slow browser is bounded by the server's own limits and by its request being aborted.
+    // False when the API went idle.
+    private static async Task<bool> CopyAsync(Stream source, Stream destination, TimeSpan idleLimit, CancellationToken cancellationToken)
+    {
+        var buffer = ArrayPool<byte>.Shared.Rent(81920);
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        try
+        {
+            while (true)
+            {
+                idle.CancelAfter(idleLimit);
+                int read;
+                try
+                {
+                    read = await source.ReadAsync(buffer.AsMemory(), idle.Token);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    return false;
+                }
+
+                if (read == 0)
+                {
+                    return true;
+                }
+
+                idle.CancelAfter(Timeout.InfiniteTimeSpan);
+                await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     private static async Task<IResult> SendAsync(HttpContext context, IApiClient api, Guid id, CancellationToken cancellationToken)

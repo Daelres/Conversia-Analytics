@@ -23,6 +23,10 @@ public class InboxScriptContractTests
     [InlineData("TYPING_INTERVAL_MS = 20000", "posts typing at most every 20 seconds")]
     [InlineData("data-read-url", "the read receipt is posted by the script, not by the page render")]
     [InlineData("__RequestVerificationToken", "posts carry the antiforgery token")]
+    [InlineData("if (inUse(current)) {", "leaves a composer in use (focused or with typed text) as it is on a refresh")]
+    [InlineData("data-composer-stale", "replaces a composer left in use on a later poll, once it is free")]
+    [InlineData("after !== before && card.getAttribute('data-read-url')", "posts the read receipt again after a refresh that brought a new customer message")]
+    [InlineData("timers.splice(at, 1);", "drops each timer from its list when it fires, so the list stays bounded")]
     public void The_script_keeps_its_contract(string marker, string why)
         => Assert.True(Script.Contains(marker, StringComparison.Ordinal), $"inbox.js no longer {why} ({marker}).");
 

@@ -23,7 +23,9 @@ internal sealed class ConversationsHarness : IDisposable
     public ManualTimeProvider Clock { get; }
 
     /// <param name="member">The caller's permissions; null is an owner.</param>
-    public static ConversationsHarness Create(IReadOnlyList<Permission>? member = null, Action<ConversationsStub>? configure = null)
+    /// <param name="settings">Extra configuration of the Web host (for example a shorter <c>Api:TimeoutSeconds</c>).</param>
+    public static ConversationsHarness Create(
+        IReadOnlyList<Permission>? member = null, Action<ConversationsStub>? configure = null, IReadOnlyList<(string Key, string? Value)>? settings = null)
     {
         var clock = new ManualTimeProvider();
         var stub = new ConversationsStub(clock.GetUtcNow().UtcDateTime) { MemberPermissions = member };
@@ -31,7 +33,7 @@ internal sealed class ConversationsHarness : IDisposable
         var backend = new FakeBackend { Data = stub.Handle };
         var host = WebTestHost.CreateWithBackend(
             backend,
-            WebSettings.With(("ErrorReporting:ApiKey", WebScenario.Key)),
+            WebSettings.With([("ErrorReporting:ApiKey", WebScenario.Key), .. settings ?? []]),
             services => services.AddSingleton<TimeProvider>(clock));
         return new ConversationsHarness(host, backend, stub, clock);
     }

@@ -46,10 +46,13 @@ public sealed class ConversationQueries(ApplicationDbContext db) : IConversation
 
         var rows = await db.Messages.AsNoTracking()
             .Where(m => m.ConversationId == id)
-            .OrderBy(m => m.SentAt).ThenBy(m => m.CreatedAt).ThenBy(m => m.Id)
+            // The newest messages, not the oldest: a long chat must still end with what was said last. Read newest first and put back in
+            // time order here.
+            .OrderByDescending(m => m.SentAt).ThenByDescending(m => m.CreatedAt).ThenByDescending(m => m.Id)
             .Take(ConversationDetailResponse.MaxMessages)
             .Select(m => new { m.Id, m.Direction, m.Type, m.Text, m.SentAt, m.TemplateName, m.TemplateCategory, m.MediaStatus, m.MediaContentType, m.MediaSizeBytes, m.IsImported })
             .ToListAsync(cancellationToken);
+        rows.Reverse();
         var messages = rows.Select(m => new MessageResponse
         {
             Id = m.Id,
