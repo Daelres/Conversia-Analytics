@@ -38,7 +38,7 @@ public class PermissionServiceRevokeTests
         var target = UserInTenant(_callerTenantId);
         _userRepository.Setup(r => r.GetByIdAsync(target.Id, It.IsAny<CancellationToken>())).ReturnsAsync(target);
         _userPermissionRepository.Setup(r => r.RemoveAsync(target.Id, permission, It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
+            .ReturnsAsync(true);
 
         await CreateSut().RevokePermissionAsync(_callerTenantId, _callerId, target.Id, permission);
 
@@ -54,7 +54,7 @@ public class PermissionServiceRevokeTests
         var target = UserInTenant(_callerTenantId);
         _userRepository.Setup(r => r.GetByIdAsync(target.Id, It.IsAny<CancellationToken>())).ReturnsAsync(target);
         _userPermissionRepository.Setup(r => r.RemoveAsync(target.Id, Permission.UsersManage, It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
+            .ReturnsAsync(false);
 
         var exception = await Record.ExceptionAsync(
             () => CreateSut().RevokePermissionAsync(_callerTenantId, _callerId, target.Id, Permission.UsersManage));

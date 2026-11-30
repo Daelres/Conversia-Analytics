@@ -80,10 +80,12 @@ public class PermissionService : IPermissionService
     {
         ScopeTo(tenantId);
         var users = await _userRepository.ListByTenantAsync(tenantId, cancellationToken);
+        var userIds = users.Select(u => u.Id).ToList();
+        var permissionsByUser = await _userPermissionRepository.ListByUsersAsync(userIds, cancellationToken);
         var result = new List<TenantUserResponse>(users.Count);
         foreach (var user in users.OrderByDescending(u => u.IsOwner).ThenBy(u => u.Email, StringComparer.OrdinalIgnoreCase))
         {
-            var permissions = await _userPermissionRepository.ListByUserAsync(user.Id, cancellationToken);
+            var permissions = permissionsByUser.TryGetValue(user.Id, out var list) ? list : [];
             result.Add(new TenantUserResponse
             {
                 UserId = user.Id,
@@ -107,8 +109,7 @@ public class PermissionService : IPermissionService
             return false;
         }
 
-        await _userPermissionRepository.AssignAsync(UserPermission.Create(targetUserId, permission), cancellationToken);
-        return true;
+        return await _userPermissionRepository.AssignAsync(UserPermission.Create(targetUserId, permission), cancellationToken);
     }
 
     public async Task<bool> RevokeAsPlatformAdminAsync(Guid tenantId, Guid targetUserId, Permission permission, CancellationToken cancellationToken = default)
@@ -120,8 +121,7 @@ public class PermissionService : IPermissionService
             return false;
         }
 
-        await _userPermissionRepository.RemoveAsync(targetUserId, permission, cancellationToken);
-        return true;
+        return await _userPermissionRepository.RemoveAsync(targetUserId, permission, cancellationToken);
     }
 
     // An administrator request carries no company claim, so every company query of its scope would see nothing: name the company explicitly.

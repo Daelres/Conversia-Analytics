@@ -216,7 +216,7 @@ public class ApplicationDbContext : DbContext
         }
     }
 
-    private Guid? GetCurrentUserId()
+    internal Guid? GetCurrentUserId()
     {
         var subClaim = _httpContextAccessor?.HttpContext?.User.FindFirst(JwtRegisteredClaimNames.Sub)?.Value;
         return Guid.TryParse(subClaim, out var userId) ? userId : null;

@@ -38,12 +38,24 @@ public class PermissionServicePlatformAdminTests
     public async Task Grant_GivesAPermissionTheTargetLacks_ScopedToTheNamedCompany()
     {
         var member = Stored(_tenantId);
+        _permissions.Setup(r => r.AssignAsync(It.IsAny<UserPermission>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
 
         var changed = await CreateSut().GrantAsPlatformAdminAsync(_tenantId, member.Id, Permission.BillingManage);
 
         Assert.True(changed);
         _tenantContext.Verify(c => c.SetTenant(_tenantId), Times.Once);
         _permissions.Verify(r => r.AssignAsync(It.Is<UserPermission>(p => p.UserId == member.Id && p.Permission == Permission.BillingManage), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Grant_WhenRepositoryReportsNoInsert_ReturnsFalse()
+    {
+        var member = Stored(_tenantId);
+        _permissions.Setup(r => r.AssignAsync(It.IsAny<UserPermission>(), It.IsAny<CancellationToken>())).ReturnsAsync(false);
+
+        var changed = await CreateSut().GrantAsPlatformAdminAsync(_tenantId, member.Id, Permission.BillingManage);
+
+        Assert.False(changed);
     }
 
     [Fact]
@@ -61,6 +73,7 @@ public class PermissionServicePlatformAdminTests
     public async Task Revoke_RemovesAHeldPermission_AndAMissingOneChangesNothing()
     {
         var member = Stored(_tenantId, held: Permission.UsersManage);
+        _permissions.Setup(r => r.RemoveAsync(member.Id, Permission.UsersManage, It.IsAny<CancellationToken>())).ReturnsAsync(true);
 
         Assert.True(await CreateSut().RevokeAsPlatformAdminAsync(_tenantId, member.Id, Permission.UsersManage));
         Assert.False(await CreateSut().RevokeAsPlatformAdminAsync(_tenantId, member.Id, Permission.BillingManage));
@@ -87,6 +100,11 @@ public class PermissionServicePlatformAdminTests
         var owner = Stored(_tenantId, isOwner: true);
         var member = Stored(_tenantId, held: [Permission.UsersView, Permission.MetricsView]);
         _users.Setup(r => r.ListByTenantAsync(_tenantId, It.IsAny<CancellationToken>())).ReturnsAsync([owner, member]);
+        _permissions.Setup(r => r.ListByUsersAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<Guid, IReadOnlyList<Permission>>
+            {
+                [member.Id] = [Permission.UsersView, Permission.MetricsView],
+            });
 
         var users = await CreateSut().ListUsersForPlatformAdminAsync(_tenantId);
 
@@ -99,5 +117,22 @@ public class PermissionServicePlatformAdminTests
                 Assert.Equal((member.Id, false), (u.UserId, u.IsOwner));
                 Assert.Equal(["UsersView", "MetricsView"], u.Permissions);
             });
+    }
+
+    [Fact]
+    public async Task ListUsers_DoesNotCallPerUserMethod()
+    {
+        var owner = Stored(_tenantId, isOwner: true);
+        var member = Stored(_tenantId, held: [Permission.UsersView, Permission.MetricsView]);
+        _users.Setup(r => r.ListByTenantAsync(_tenantId, It.IsAny<CancellationToken>())).ReturnsAsync([owner, member]);
+        _permissions.Setup(r => r.ListByUsersAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<Guid, IReadOnlyList<Permission>>
+            {
+                [member.Id] = [Permission.UsersView, Permission.MetricsView],
+            });
+
+        await CreateSut().ListUsersForPlatformAdminAsync(_tenantId);
+
+        _permissions.Verify(r => r.ListByUserAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 }
