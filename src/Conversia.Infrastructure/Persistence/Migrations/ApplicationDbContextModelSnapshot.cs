@@ -2739,6 +2739,9 @@ namespace Conversia.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("ReportId")
                         .HasColumnType("uuid");
 
+                    b.Property<int?>("SendingAttempt")
+                        .HasColumnType("integer");
+
                     b.Property<DateTime?>("SentAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -3218,13 +3221,13 @@ namespace Conversia.Infrastructure.Persistence.Migrations
                     b.HasIndex("ChannelId", "BodyHash")
                         .IsUnique();
 
-                    b.HasIndex("ChannelId", "TenantId", "ReceivedAt")
-                        .IsDescending(false, false, true);
-
                     b.HasIndex("NextAttemptAt", "ReceivedAt")
                         .HasFilter("\"Status\" = 'Pending'");
 
                     b.HasIndex("TenantId", "ReceivedAt");
+
+                    b.HasIndex("ChannelId", "TenantId", "ReceivedAt")
+                        .IsDescending(false, false, true);
 
                     b.ToTable("WebhookEvents", (string)null);
                 });

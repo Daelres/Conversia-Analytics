@@ -116,6 +116,64 @@ public class ReportJobResilienceTests
     }
 
     [Fact]
+    public async Task A_sent_report_whose_outcome_cannot_be_saved_is_not_sent_again_when_a_new_instance_claims_it_after_its_lease()
+    {
+        var (f, owner, ownerEmail) = await StartAsync(_host);
+        using var _ = f;
+        var definition = await CreateDefinitionAsync(owner, DefinitionBody(f.Tenant.Owner.UserId));
+        var reportId = (await _host.Runner.GenerateAsync(f.TenantId, definition.Id, LastWeek, DateTime.UtcNow))!.Value;
+        var delivery = Assert.Single(await DeliveriesAsync(reportId));
+        _host.Faults!.FailWhen(SavingSent(delivery.Id));
+        try
+        {
+            await _host.Runner.DeliverAsync(delivery.Id, await ClaimAsync(delivery.Id, DateTime.UtcNow));
+        }
+        finally
+        {
+            _host.Faults.Clear();
+        }
+
+        Assert.Equal(ReportDeliveryStatus.Pending, Assert.Single(await DeliveriesAsync(reportId)).Status);
+
+        // Simulate a restart or another instance: fresh ReportJobRunner with empty in-memory state.
+        var restartedRunner = ActivatorUtilities.CreateInstance<Infrastructure.Reports.ReportJobRunner>(_host.Host.Services);
+        await restartedRunner.DeliverAsync(delivery.Id, await ClaimAsync(delivery.Id, DateTime.UtcNow.AddMinutes(11)));
+
+        Assert.Single(_host.Email.SentTo(ownerEmail));
+        var stored = Assert.Single(await DeliveriesAsync(reportId));
+        Assert.Equal(ReportDeliveryStatus.Failed, stored.Status);
+        Assert.Equal("outcome_unknown", stored.ErrorCode);
+    }
+
+    [Fact]
+    public async Task A_delivery_whose_attempt_ends_normally_clears_SendingAttempt_and_a_retried_delivery_is_sent_on_next_attempt()
+    {
+        var (f, owner, ownerEmail) = await StartAsync(_host);
+        using var _ = f;
+        var calls = 0;
+        _host.Email.Answer(ownerEmail, () => ++calls == 1
+            ? new Application.Reports.EmailSendResult(Application.Reports.EmailSendStatus.TransientFailure, ErrorCode: "smtp_temporary")
+            : Application.Reports.EmailSendResult.Sent($"<{Guid.NewGuid():N}@test>"));
+
+        var definition = await CreateDefinitionAsync(owner, DefinitionBody(f.Tenant.Owner.UserId));
+        var reportId = (await _host.Runner.GenerateAsync(f.TenantId, definition.Id, LastWeek, DateTime.UtcNow))!.Value;
+        var delivery = Assert.Single(await DeliveriesAsync(reportId));
+
+        await _host.Runner.DeliverAsync(delivery.Id, await ClaimAsync(delivery.Id, DateTime.UtcNow));
+
+        var afterRetry = Assert.Single(await DeliveriesAsync(reportId));
+        Assert.Equal(ReportDeliveryStatus.Pending, afterRetry.Status);
+        Assert.Null(afterRetry.SendingAttempt);
+
+        await _host.Runner.DeliverAsync(delivery.Id, await ClaimAsync(delivery.Id, DateTime.UtcNow.AddMinutes(5)));
+
+        var afterSent = Assert.Single(await DeliveriesAsync(reportId));
+        Assert.Equal(ReportDeliveryStatus.Sent, afterSent.Status);
+        Assert.Null(afterSent.SendingAttempt);
+        Assert.Single(_host.Email.SentTo(ownerEmail));
+    }
+
+    [Fact]
     public async Task One_delivery_whose_outcome_cannot_be_saved_does_not_stall_the_rest_of_the_batch()
     {
         var (f, owner, ownerEmail) = await StartAsync(_host);

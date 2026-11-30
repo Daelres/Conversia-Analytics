@@ -313,8 +313,23 @@ public sealed class ReportJobRunner(IServiceScopeFactory scopes, ReportSettings 
             // This instance already made the attempt but could not record it: record it now instead of sending again.
             outcome = earlier;
         }
+        else if (delivery.SendingAttempt is int started && started != claimedAttempt)
+        {
+            logger.LogWarning(ReportDeliveryFailed,
+                "Delivery {DeliveryId} of report {ReportId} started sending on attempt {StartedAttempt} with unstored outcome; marking as outcome_unknown to avoid duplicates.",
+                delivery.Id, delivery.ReportId, started);
+            outcome = DeliveryOutcome.Fail(ReportDeliveryCodes.OutcomeUnknown);
+        }
         else
         {
+            var marked = await db.ReportDeliveries.IgnoreQueryFilters()
+                .Where(d => d.Id == deliveryId && d.Status == ReportDeliveryStatus.Pending && d.Attempts == claimedAttempt)
+                .ExecuteUpdateAsync(u => u.SetProperty(d => d.SendingAttempt, claimedAttempt), cancellationToken);
+            if (marked == 0)
+            {
+                return;
+            }
+
             try
             {
                 outcome = await AttemptAsync(scope.ServiceProvider, db, delivery, cancellationToken);
@@ -338,6 +353,7 @@ public sealed class ReportJobRunner(IServiceScopeFactory scopes, ReportSettings 
     {
         var now = Now;
         Apply(delivery, outcome, now);
+        db.Entry(delivery).Property(d => d.SendingAttempt).IsModified = true;
         Exception? failure;
         try
         {
@@ -563,6 +579,7 @@ public static class ReportDeliveryCodes
     public const string Unexpected = "unexpected_error";
     public const string CompanyInactive = "company_inactive";
     public const string ChannelRemoved = "channel_removed";
+    public const string OutcomeUnknown = "outcome_unknown";
 }
 
 /// <summary><c>Reports:Job:*</c> drives this: off in the test hosts (they call the runner with the time they choose).</summary>

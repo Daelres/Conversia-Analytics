@@ -128,20 +128,23 @@ instance renews the lease with a fresh clock **only if the delivery still carrie
 another instance claimed it again, the first one stops. Backoff and `SentAt` use the clock at the moment of the send. Each delivery of a claimed
 batch is attempted on its own: an error in one is logged (event `4306 ReportDeliveryFailed`) and the rest of the batch goes on.
 
-- **Outcome not stored**: when the message left but saving its outcome fails (a transient database error), the save is retried twice with a
-  fresh scope; if it still fails, an outcome that may have reached someone (sent, or failed with an unknown outcome) is kept in the instance's
-  memory and, when that instance claims the delivery again after its lease, it is recorded instead of sent again. Logged as
-  `4306 ReportDeliveryFailed`.
+- **Outcome not stored**: before sending, the instance persists `SendingAttempt` on the delivery row; when the message left but saving its
+  outcome fails (a transient database error), the save is retried twice with a fresh scope; if it still fails, an outcome that may have
+  reached someone (sent, or failed with an unknown outcome) is kept in the instance's memory and, when that instance claims the delivery
+  again after its lease, it is recorded instead of sent again. If another instance or a restarted process claims the delivery while
+  `SendingAttempt` is still set from an earlier attempt, it does not send again and marks the delivery `Failed` with `outcome_unknown`
+  (logged as `4306 ReportDeliveryFailed`).
 
 - **Held, not failed**: a company that is not Active (pending, paused, suspended, cancelled) sends nothing; its deliveries wait (an hour at a time,
   the attempt is not spent) and fail with `company_inactive` once the report is older than `Reports:CatchUpHours`. The same for
   `email_not_configured`: configuring email within that window sends them.
 - **The person's current choice**: a WhatsApp delivery is sent only if the recipient still has WhatsApp chosen (`channel_removed`) and a verified
   number; an email only if not unsubscribed.
-- **Duplicates that remain**: an instance that dies (or restarts) after the server accepted the message and before recording it, or a delivery
-  whose outcome could not be stored that another instance claims after the lease; and an SMTP connection lost
-  while the message was being handed over (`smtp_unknown_outcome`, **not retried**, like a WhatsApp timeout). Every attempt of a delivery
-  carries the same Message-Id (`report-delivery-<id>@<sender domain>`), so a mail program can recognise a repeat.
+- **Duplicates that remain**: none across restarts or other instances after `SendingAttempt` is stored; the tradeoff is that if the process
+  stops between marking `SendingAttempt` and sending, that delivery ends as `outcome_unknown` instead of being retried (no duplicate, never
+  silent). An SMTP connection lost while the message was being handed over (`smtp_unknown_outcome`, **not retried**, like a WhatsApp timeout)
+  still ends without retry. Every attempt of a delivery carries the same Message-Id (`report-delivery-<id>@<sender domain>`), so a mail
+  program can recognise a repeat.
 
 - **Email** (`IEmailSender`): subject "Company: title", HTML (inline styles only: no images, fonts, scripts or trackers) and plain-text parts,
   link to `/informes/{id}`, the person's unsubscribe link and the RFC 8058 headers `List-Unsubscribe: <…/informes/baja/un-clic?t=…>` and
