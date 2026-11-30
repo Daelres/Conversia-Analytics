@@ -1,4 +1,5 @@
 using Conversia.Domain.Entities;
+using Conversia.Domain.Enums;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
@@ -62,6 +63,20 @@ public class WhatsAppChannelConfiguration : IEntityTypeConfiguration<WhatsAppCha
         builder.Property(c => c.ChannelKey).IsRequired().HasMaxLength(WhatsAppChannel.ChannelKeyMaxLength);
         builder.Property(c => c.WebhookSecretHash).IsRequired();
         builder.Property(c => c.IsActive).IsRequired();
+        // Ciphertext only (ISecretProtector); the plaintext key is never a column.
+        builder.Property(c => c.ProviderApiKeyCiphertext).HasMaxLength(WhatsAppChannel.ProviderApiKeyCiphertextMaxLength);
+        builder.Property(c => c.ProviderApiKeySetAt);
+        builder.Property(c => c.ProviderEnvironment).IsRequired().HasConversion<string>().HasMaxLength(EnumColumns.MaxLength)
+            .HasDefaultValue(WhatsAppProviderEnvironment.Sandbox);
+        // Coexistence (docs/WEBHOOKS.md, "Coexistence"): an event word and a reason word, no content.
+        builder.Property(c => c.ProviderDisconnectionEvent).HasMaxLength(WhatsAppChannel.DisconnectionWordMaxLength);
+        builder.Property(c => c.ProviderDisconnectionReason).HasMaxLength(WhatsAppChannel.DisconnectionWordMaxLength);
+        builder.Property(c => c.ProviderDisconnectedAt);
+        builder.Property(c => c.ProviderAccountEventAt);
+        builder.Property(c => c.HistoryImportEnabled).IsRequired().HasDefaultValue(false);
+        builder.Property(c => c.HistoryAiAnalysisEnabled).IsRequired().HasDefaultValue(false);
+        builder.Property(c => c.HistoryImportConsentedBy);
+        builder.Property(c => c.HistoryImportConsentedAt);
         builder.Property(c => c.CreatedAt).IsRequired();
         builder.Property(c => c.UpdatedAt);
 

@@ -64,6 +64,16 @@ public sealed class TestApiFactory : WebApplicationFactory<ApiHost::Program>, IA
                     ? new InvalidOperationException($"the conversation list broke ({branch})")
                     : null))));
 
+    private readonly Lazy<MessagingApiHost> _messaging;
+
+    public TestApiFactory() => _messaging = new Lazy<MessagingApiHost>(() => MessagingApiHost.Create(this));
+
+    /// <summary>
+    /// A host on the same database that can send: it has a throw-away master key for the stored provider keys, and its provider is a
+    /// stand-in (<see cref="FakeMessageSender"/>), so no test ever calls 360dialog.
+    /// </summary>
+    internal MessagingApiHost WithMessaging() => _messaging.Value;
+
     public async Task InitializeAsync()
     {
         await _postgres.StartAsync();
@@ -87,6 +97,16 @@ public sealed class TestApiFactory : WebApplicationFactory<ApiHost::Program>, IA
         // Background jobs of the conversations are driven by hand in the tests that need them (their runners are called directly).
         builder.UseSetting("Conversations:AutoCloseEnabled", "false");
         builder.UseSetting("Classification:Enabled", "false");
+        builder.UseSetting("Usage:Retention:Enabled", "false");
+        builder.UseSetting("Tenants:Deletion:Enabled", "false"); // the tests run the deleter directly
+        builder.UseSetting("Billing:Job:Enabled", "false"); // the tests run the billing job directly
+        builder.UseSetting("Reports:Job:Enabled", "false"); // the report tests run the manager reports job by hand
+        builder.UseSetting("Assistant:JobEnabled", "false"); // the assistant tests run its job by hand
+        builder.UseSetting("Email:Provider", "None"); // no test writes or sends an email unless it brings its own stand-in
+        // A real privacy key, as every deployment outside Development has one (the Development fallback would log a warning).
+        builder.UseSetting("Privacy:HashKey", "dGVzdC1vbmx5LXByaXZhY3ktaGFzaC1rZXktMzItYnl0ZXMhIQ==");
+        builder.UseSetting("Messaging:TenantSendLimitRefresh:Enabled", "false");
+        builder.UseSetting("PlatformMonitoring:OverviewCacheSeconds", "0"); // each test reads its own state
 
         builder.ConfigureServices(services =>
         {

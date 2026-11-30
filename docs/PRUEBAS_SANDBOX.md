@@ -6,6 +6,8 @@ Convenciones: `<ENTRE_ANGULOS>` es un valor que debes reemplazar. Los comandos s
 
 Estado de verificación de esta guía (22 de octubre de 2026): todo lo que ocurre dentro de Conversia (pasos 2, 3, 5 en parte, 7 y la lista de aceptación) se ejecutó contra una instalación real en Docker, emulando las entregas de 360dialog con cargas en formato Cloud API. Lo que depende de 360dialog, de tu teléfono o de un túnel público (pasos 1, 4 y el envío real del paso 5) **solo puedes ejecutarlo tú**; cada uno está marcado con **[Externo]**.
 
+> **Para pruebas repetidas, usa el modo sandbox interno.** Esta guía valida la conexión real con 360dialog, que tiene límites (25 solicitudes de envío y 200 mensajes por llave, y solo tu propio número). Para probar el producto de punta a punta tantas veces como quieras (cliente simulado, respuestas del asesor, clasificación, métricas y panel), **sin 360dialog, sin túnel y sin gastar la llave**, pide al administrador de la plataforma que active el **modo sandbox** de tu empresa y sigue `docs/SANDBOX.md`. Ese modo no reemplaza esta guía: no comprueba nada de 360dialog. Sus datos quedan marcados como «Sandbox», no entran en las métricas reales y se eliminan desde `/organizacion`.
+
 ## 0. Qué vamos a probar y qué no
 
 **Qué probamos**
@@ -17,7 +19,8 @@ Estado de verificación de esta guía (22 de octubre de 2026): todo lo que ocurr
 **Qué NO probamos**
 
 - La capa de IA. La clasificación que ves (etapa, motivo, objeción) la hace un clasificador de reglas en español; no es parte de esta prueba y puede cambiar sola un minuto después del último mensaje.
-- Las respuestas de los asesores. En el sandbox tu teléfono hace de **cliente** y el número del sandbox hace de **línea del negocio**. Según la documentación, solo se reenvían al webhook los mensajes que tú envías al sandbox; no está documentado que los mensajes que el sandbox te envía por su API se reflejen en el webhook (asume que no se reflejan). Por eso no se pueden validar aquí los mensajes salientes ("Saliente"), el tiempo de primera respuesta ni la regla de "ganada por confirmación del asesor".
+- Las respuestas que los asesores escriben **desde su teléfono**. En el sandbox tu teléfono hace de **cliente** y el número del sandbox hace de **línea del negocio**; no hay un teléfono de asesor conectado a esa línea, así que el eco de la app WhatsApp Business no se puede probar aquí.
+- Lo que **sí** se puede probar de los mensajes salientes: enviarlos por la API de Conversia (`POST /api/conversations/{id}/messages`, ver `docs/MESSAGING.md`) con la llave del sandbox guardada en el canal. El sandbox solo permite escribirle a **tu propio número** (el que envió `START`), solo texto y sus 3 plantillas predefinidas, y cada llave admite **25 solicitudes en total** (las rechazadas también cuentan). El mensaje enviado queda guardado como "Saliente" y cuenta para el tiempo de primera respuesta. No está documentado que el sandbox devuelva ese mensaje al webhook (solo los estados de entrega); si lo hace con el mismo identificador, Conversia no lo duplica. Desde la Web: la llave del sandbox se guarda en `/organizacion` (enlace «Clave de API» del número, entorno Sandbox) y el mensaje se escribe en la conversación (`/conversaciones/{id}`, «Enviar un mensaje»).
 - El formato real del mensaje que un asesor escribe desde la app WhatsApp Business (eco de coexistencia): sigue **sin verificar** (ver `docs/WEBHOOKS.md`).
 - Clientes que WhatsApp identifica solo con un identificador de usuario (BSUID) y sin número de teléfono: Conversia los omite y los cuenta (ver el paso 6).
 
@@ -357,6 +360,8 @@ Una **misma entrega idéntica** reenviada (mismo cuerpo exacto) no crea otra fil
 
 ## 7. Reiniciar la prueba desde cero y limpiar datos de prueba
 
+Si lo que quieres borrar son los datos creados con el **modo sandbox interno** (`docs/SANDBOX.md`), no uses los comandos de esta sección: en `/organizacion`, tarjeta «Datos de prueba (sandbox)», la opción «Eliminar los datos de prueba» borra solo lo marcado como «Sandbox» de tu empresa y no toca nada más.
+
 **Borrar solo los mensajes y conversaciones** (conserva empresa, sucursales, líneas y secretos). Esto borra los datos de **todas** las empresas de esta base de pruebas; usa solo en un entorno de pruebas:
 
 ```bash
@@ -386,6 +391,32 @@ Al empezar de cero, los datos de 360dialog (tu llave y tu número de sandbox) si
 - La API se publica en todas las interfaces de tu computador (`API_PORT`), no solo en `localhost`; en una red compartida, ten presente que otros equipos podrían alcanzarla. PostgreSQL solo escucha en `127.0.0.1`.
 - Nunca pegues llaves, secretos ni contraseñas en el repositorio, en `docs/` ni en conversaciones. `.env` está en `.gitignore`.
 
+## 8b. Coexistencia: conectar un número que ya usa la aplicación WhatsApp Business **[Externo]**
+
+Esto se hace con un número real (no con la clave del sandbox de 360dialog) y lo hace la empresa dueña del número. Referencias:
+[Coexistencia](https://docs.360dialog.com/docs/resources/phone-numbers/coexistence) y
+[Registro con coexistencia](https://docs.360dialog.com/docs/hub/embedded-signup/coexistence-onboarding).
+
+1. **Antes de empezar:** el número debe estar registrado en la aplicación WhatsApp Business (versión reciente, en un teléfono con cámara) y no
+   puede estar ya conectado a la plataforma de WhatsApp Business. No desinstales la aplicación: hacerlo desconecta la cuenta.
+2. **En el Hub de 360dialog**, inicia el registro integrado (Embedded Signup) y elige la opción de conectar una aplicación WhatsApp Business
+   existente («Yes, Business App»).
+3. **En el teléfono** llega un mensaje de WhatsApp que pide escanear un código QR: ábrelo y escanea el código que muestra la pantalla (o
+   escribe el código de acceso). Al confirmar, la aplicación comparte el historial de chats con la plataforma si así se eligió.
+4. **Historial (opcional, una sola vez):** Meta envía hasta 180 días de chats al webhook del número **una sola vez, dentro de las 24 horas**
+   siguientes al registro (en el Client Hub: «Sync contacts and history»). Si quieres importarlo, **antes** activa en Conversia
+   `/organizacion/canales/{id}/historial` (solo la persona propietaria, confirmando la base legal). Si no está activado, Conversia lo descarta.
+5. **En Conversia:** registra el número en `/organizacion`, configura el webhook en 360dialog con la dirección y el secreto que muestra
+   Conversia (sección 2), guarda la clave de API del número y activa la línea.
+6. **Comprobación:** escribe desde el teléfono del cliente y responde desde la aplicación del negocio: en `/mensajes` deben aparecer el mensaje
+   del cliente y la respuesta como «enviado desde el teléfono». Envía una imagen desde el cliente: en la conversación aparece «Descargando el
+   archivo» y, en un momento, la imagen.
+7. **Mantenimiento:** abre la aplicación WhatsApp Business al menos **una vez cada 13 días**. Si Meta desconecta el número, la línea aparece
+   en `/organizacion` como «Desconectada de la API» y hay que volver a conectarla en 360dialog.
+
+Qué no está verificado aún con una entrega real: que 360dialog reenvíe al webhook del número los avisos de historial, de contactos y de
+desconexión (docs/WEBHOOKS.md, «Coexistence»). Anota lo que llegue (sin datos de clientes) para confirmarlo.
+
 ## 9. Lista de aceptación
 
 Marca ☐ cuando lo hayas comprobado. La columna **Previo** indica qué ya se ejecutó antes de entregarte la guía: **V** = verificado contra una instalación real en Docker con entregas emuladas (22 de octubre de 2026); **E** = solo puedes comprobarlo tú (necesita 360dialog, tu teléfono o un túnel público).
@@ -409,7 +440,7 @@ Marca ☐ cuando lo hayas comprobado. La columna **Previo** indica qué ya se ej
 | CA-15 | Una empresa suspendida deja de recibir y se reanuda | Suspende desde `/admin/empresas/<ID>`, envía; reactiva y envía | `401` mientras está suspendida y "Tu empresa está suspendida" en la Web; `200` al reactivar | V | ☐ |
 | CA-16 | Los datos de cada empresa están aislados | Registra una segunda empresa, actívala | Su `/mensajes` está vacío ("Aún no llegan mensajes") | V | ☐ |
 | CA-17 | Rotar el secreto invalida el anterior | "Rotar secreto" y envía con el viejo y el nuevo | El viejo da `401`; el nuevo `200` | V | ☐ |
-| CA-18 | Entiendo lo que **no** cubre esta prueba | Sección 0 | Aceptado: sin IA, sin respuestas de asesores ni primera respuesta, eco de coexistencia sin verificar, BSUID omitidos | E | ☐ |
+| CA-18 | Entiendo lo que **no** cubre esta prueba | Sección 0 | Aceptado: sin IA, sin respuestas de asesores desde el teléfono (los salientes solo por la API, con el límite de 25 solicitudes), eco de coexistencia sin verificar, BSUID omitidos | E | ☐ |
 
 Si CA-07 a CA-11 pasan, el camino real 360dialog → túnel → Conversia → pantalla funciona.
 

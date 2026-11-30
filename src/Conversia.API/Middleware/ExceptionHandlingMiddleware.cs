@@ -87,8 +87,34 @@ public class ExceptionHandlingMiddleware
         }
         catch (TenantNotActiveException ex)
         {
-            await WriteProblemAsync(context, StatusCodes.Status403Forbidden, ProblemTexts.TenantNotActiveTitle, ex.Message,
-                ("code", TenantNotActiveException.Code), ("tenantStatus", ex.Status.ToString()));
+            (string, object)[] extensions = ex.Cause is { } cause
+                ? [("code", TenantNotActiveException.Code), ("tenantStatus", ex.Status.ToString()), ("suspensionCause", cause.ToString())]
+                : [("code", TenantNotActiveException.Code), ("tenantStatus", ex.Status.ToString())];
+            await WriteProblemAsync(context, StatusCodes.Status403Forbidden, ProblemTexts.TenantNotActiveTitle, ex.Message, extensions);
+        }
+        catch (TenantGoneException ex)
+        {
+            await WriteProblemAsync(context, StatusCodes.Status401Unauthorized, ProblemTexts.TenantGoneTitle, ex.Message, ("code", TenantGoneException.Code));
+        }
+        catch (TenantLifecycleConflictException ex)
+        {
+            await WriteProblemAsync(context, StatusCodes.Status409Conflict, ProblemTexts.TenantStatusConflictTitle, ex.Message, ("code", ex.Code));
+        }
+        catch (ReportNotFoundException ex)
+        {
+            await WriteProblemAsync(context, StatusCodes.Status404NotFound, ProblemTexts.ReportNotFoundTitle, ex.Message);
+        }
+        catch (AssistantException ex)
+        {
+            await WriteProblemAsync(context, ex.StatusCode, ProblemTexts.AssistantTitle, ex.Message, ("code", ex.Code));
+        }
+        catch (ReportLimitException ex)
+        {
+            await WriteProblemAsync(context, StatusCodes.Status409Conflict, ProblemTexts.ReportLimitTitle, ex.Message, ("code", ReportLimitException.Code));
+        }
+        catch (ContactNotFoundException ex)
+        {
+            await WriteProblemAsync(context, StatusCodes.Status404NotFound, ProblemTexts.ContactNotFoundTitle, ex.Message);
         }
         catch (ConversationNotFoundException ex)
         {
@@ -101,6 +127,50 @@ public class ExceptionHandlingMiddleware
         catch (DuplicateBranchNameException ex)
         {
             await WriteProblemAsync(context, StatusCodes.Status409Conflict, ProblemTexts.DuplicateBranchNameTitle, ex.Message);
+        }
+        catch (MessagingException ex)
+        {
+            await WriteMessagingProblemAsync(context, ex);
+        }
+        catch (LineLicenseNotFoundException ex)
+        {
+            await WriteProblemAsync(context, StatusCodes.Status404NotFound, ProblemTexts.LineLicenseNotFoundTitle, ex.Message);
+        }
+        catch (LineLicenseConflictException ex)
+        {
+            await WriteProblemAsync(context, StatusCodes.Status409Conflict, ProblemTexts.LineLicenseConflictTitle, ex.Message, ("code", ex.Code));
+        }
+        catch (DuplicateLineLicenseException ex)
+        {
+            await WriteProblemAsync(context, StatusCodes.Status409Conflict, ProblemTexts.LineLicenseConflictTitle, ex.Message, ("code", "license_duplicate"));
+        }
+        catch (LicenseRequiredException ex)
+        {
+            await WriteProblemAsync(context, StatusCodes.Status409Conflict, ProblemTexts.LicenseRequiredTitle, ex.Message, ("code", LicenseRequiredException.Code));
+        }
+        catch (BillingException ex)
+        {
+            if (ex.StatusCode == StatusCodes.Status503ServiceUnavailable)
+            {
+                // An operations problem, not a defect of the request: logged by its code only (never the gateway's answer).
+                _logger.LogWarning("Billing unavailable ({Code}): {Method} {Path}.", ex.Code, context.Request.Method, RequestPathRedactor.Redact(context.Request.Path.Value));
+            }
+
+            await WriteProblemAsync(context, ex.StatusCode, ProblemTexts.BillingTitle, ex.Message, ("code", ex.Code));
+        }
+        catch (ConcurrencyConflictException ex)
+        {
+            await WriteProblemAsync(context, StatusCodes.Status409Conflict, ProblemTexts.ConcurrentChangeTitle, ex.Message, ("code", "concurrent_change"));
+        }
+        catch (SandboxException ex)
+        {
+            await WriteProblemAsync(context, StatusCodes.Status409Conflict, ProblemTexts.SandboxRefusedTitle, ex.Message, ("code", ex.Code));
+        }
+        catch (SecretProtectionException ex)
+        {
+            // An operations problem (no master key, or a stored key it cannot open), not a defect of the request: logged by its kind only.
+            _logger.LogError("The provider credentials are unavailable ({Failure}): {Method} {Path}.", ex.Failure, context.Request.Method, RequestPathRedactor.Redact(context.Request.Path.Value));
+            await WriteProblemAsync(context, StatusCodes.Status503ServiceUnavailable, ProblemTexts.CredentialsUnavailableTitle, ex.Message, ("code", SecretProtectionException.Code));
         }
         catch (MetricsQueryTimeoutException ex)
         {
@@ -128,6 +198,35 @@ public class ExceptionHandlingMiddleware
         {
             await HandleUnexpectedAsync(context, ex, errorRegistry);
         }
+    }
+
+    // Every reason a message was not sent has its own status and code; the detail is the exception's fixed Spanish text, never the provider's.
+    private Task WriteMessagingProblemAsync(HttpContext context, MessagingException exception)
+    {
+        var status = exception.Problem switch
+        {
+            MessagingProblem.ConversationClosed or MessagingProblem.ChannelInactive or MessagingProblem.CredentialsMissing
+                or MessagingProblem.InvalidCredentials or MessagingProblem.SandboxConversation
+                or MessagingProblem.SandboxModeActive or MessagingProblem.SandboxDataDeleted or MessagingProblem.WindowClosed
+                or MessagingProblem.TemplateUnavailable => StatusCodes.Status409Conflict,
+            MessagingProblem.RecipientNotAllowed or MessagingProblem.Rejected => StatusCodes.Status422UnprocessableEntity,
+            MessagingProblem.LimitReached => StatusCodes.Status429TooManyRequests,
+            MessagingProblem.ProviderUnavailable or MessagingProblem.MediaStorageUnavailable => StatusCodes.Status503ServiceUnavailable,
+            MessagingProblem.MediaTypeNotAllowed => StatusCodes.Status415UnsupportedMediaType,
+            MessagingProblem.MediaTooLarge => StatusCodes.Status413PayloadTooLarge,
+            _ => StatusCodes.Status500InternalServerError,
+        };
+
+        if (exception.Problem == MessagingProblem.SentNotRecorded)
+        {
+            // The customer has the message and the conversation does not: somebody must know. Type only, the cause can quote data.
+            _logger.LogError(
+                "A message was sent but could not be recorded ({CauseType}): {Method} {Path}.",
+                exception.InnerException?.GetType().FullName, context.Request.Method, RequestPathRedactor.Redact(context.Request.Path.Value));
+            return WriteProblemAsync(context, status, ProblemTexts.MessageNotRecordedTitle, exception.Message, ("code", exception.Code));
+        }
+
+        return WriteProblemAsync(context, status, ProblemTexts.MessageNotSentTitle, exception.Message, ("code", exception.Code));
     }
 
     private async Task HandleUnexpectedAsync(HttpContext context, Exception exception, IErrorRegistry errorRegistry)

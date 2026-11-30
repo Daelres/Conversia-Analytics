@@ -13,10 +13,13 @@ public static class ValidationMessages
     public const string Range = "El campo {0} debe estar entre {1} y {2}.";
     public const string EnumValue = "El campo {0} no es un valor reconocido.";
     public const string NullCharacter = "El campo {0} no puede contener caracteres nulos.";
+    public const string MaxItems = "El campo {0} admite como máximo {1} elementos.";
 
     public static readonly string DisplayPhoneNumber = $"El campo {{0}} {Domain.Entities.WhatsAppChannel.DisplayPhoneNumberRuleText}.";
 
     public static readonly string ProviderPhoneNumberId = $"El campo {{0}} {Domain.Entities.WhatsAppChannel.ProviderPhoneNumberIdRuleText}.";
+
+    public static readonly string ProviderApiKey = $"El campo {{0}} {Domain.Entities.WhatsAppChannel.ProviderApiKeyRuleText}.";
 
     public static readonly string StrongPassword =
         $"El campo {{0}} debe tener entre {StrongPasswordAttribute.MinLength} y {StrongPasswordAttribute.MaxLength} caracteres e incluir al menos una mayúscula, una minúscula y un dígito.";

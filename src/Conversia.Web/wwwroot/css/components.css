@@ -347,6 +347,25 @@ a.card--link:hover {
 .alert--warning { color: var(--warning); background: var(--warning-soft); border-color: var(--warning-border); }
 .alert--info { color: var(--info); background: var(--info-soft); border-color: var(--info-border); }
 
+/* The internal sandbox mode (docs/SANDBOX.md): on every page of a company that is in it, above the content. */
+.sandbox-banner {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--space-3);
+  align-items: start;
+  margin-bottom: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border: 2px dashed var(--warning-border);
+  border-radius: var(--radius-md);
+  color: var(--warning);
+  background: var(--warning-soft);
+  font-size: 0.95rem;
+}
+
+.sandbox-banner p {
+  margin: 0;
+}
+
 .alert a {
   color: inherit;
   font-weight: 700;
@@ -1267,6 +1286,36 @@ a.card--link:hover {
   overflow-wrap: anywhere;
 }
 
+.chat__media {
+  margin: 0.25rem 0;
+}
+
+/* A thumbnail: bounded both ways, the full file opens in its own tab. */
+.chat__image {
+  display: block;
+  max-width: min(18rem, 100%);
+  max-height: 16rem;
+  width: auto;
+  height: auto;
+  border-radius: 0.5rem;
+  object-fit: contain;
+}
+
+.chat__player {
+  display: block;
+  max-width: 100%;
+}
+
+.chat__video {
+  max-height: 16rem;
+}
+
+.chat__document {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
 .chat__text--empty {
   font-style: italic;
   opacity: 0.85;
@@ -1278,6 +1327,22 @@ a.card--link:hover {
   font-variant-numeric: tabular-nums;
   opacity: 0.85;
 }
+
+/* ---- Conversations: message composer ---- */
+.composer__count {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+
+/* A form on its way (see shell.js): the button is disabled, and says so to the eye too. */
+form[aria-busy="true"] .btn[disabled] {
+  cursor: progress;
+  opacity: 0.6;
+}
+
 
 /* ---- Tables that turn into cards on a phone ---- */
 .conversation__link {
@@ -1446,4 +1511,55 @@ a.card--link:hover {
   .table--cards.table--compact td {
     padding: 0;
   }
+}
+
+/* The customer service window of the composer (docs/MESSAGING.md) and the template composer. */
+.composer__window {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.composer__window--soon {
+  color: var(--warning);
+}
+
+.template__body {
+  margin: 0;
+  padding: var(--space-2) var(--space-3, 0.75rem);
+  border-left: 3px solid var(--warning-border);
+  border-radius: var(--radius-xs);
+  white-space: pre-wrap;
+}
+
+/* The inbox (/bandeja). */
+.inbox__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-2);
+}
+
+.inbox__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3, 0.75rem);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.inbox__item--waiting {
+  background: var(--warning-soft);
+  border-color: var(--warning-border);
+}
+
+.inbox__badges {
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }

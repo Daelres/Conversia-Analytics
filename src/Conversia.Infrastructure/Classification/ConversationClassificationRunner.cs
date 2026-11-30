@@ -1,4 +1,5 @@
 using Conversia.Application.Classification;
+using Conversia.Application.Classification.Llm;
 using Conversia.Application.Interfaces;
 using Conversia.Domain.Entities;
 using Conversia.Domain.Enums;
@@ -40,6 +41,9 @@ public sealed class ConversationClassificationRunner(
     /// <summary>The most characters of a message that are read from the database (the first ones): a message is bounded too.</summary>
     public const int MaxCharactersPerMessage = 1000;
 
+    /// <summary>What the LLM path reads per message: a margin beyond the cap, so a number straddling it is masked before the cap is applied.</summary>
+    public const int ReadCharactersPerMessage = MaxCharactersPerMessage + 64;
+
     /// <summary>Returns true when a conversation was claimed (classified, or its failure recorded), false when none was due.</summary>
     public async Task<bool> ProcessNextAsync(CancellationToken cancellationToken = default)
     {
@@ -53,8 +57,9 @@ public sealed class ConversationClassificationRunner(
         var tenantId = Guid.Empty;
         try
         {
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
             await using var transaction = await db.Database.BeginTransactionAsync(budget.Token);
-            await SetTimeoutsAsync(db, budget.Token);
+            await SetTimeoutsAsync(db, options.ProcessingTimeoutSeconds, budget.Token);
 
             var now = UtcNow();
             var conversation = await ClaimAsync(db, now, budget.Token);
@@ -68,12 +73,24 @@ public sealed class ConversationClassificationRunner(
             tenantId = conversation.TenantId;
             scope.ServiceProvider.GetRequiredService<ITenantContext>().SetTenant(conversation.TenantId);
 
-            var snapshot = await ReadSnapshotAsync(db, conversation, budget.Token);
+            var snapshot = await ReadSnapshotAsync(db, conversation, includeKnownValues: false, budget.Token);
             var opportunity = await db.Opportunities.SingleAsync(o => o.ConversationId == conversation.Id, budget.Token);
             var result = await scope.ServiceProvider.GetRequiredService<IConversationClassifier>().ClassifyAsync(snapshot, budget.Token);
 
-            opportunity.ApplyClassification(ToUpdate(result), now);
-            conversation.CompleteClassification(now);
+            if (options.Llm is null)
+            {
+                opportunity.ApplyClassification(ToUpdate(result), now);
+                conversation.CompleteClassification(now);
+            }
+            else
+            {
+                // The near-real-time pass while the LLM is the provider (docs/CLASSIFICATION.md, "When the AI reads"): the rules keep the stage
+                // current; as an explicit fallback they never overwrite a non-empty field the LLM wrote. The LLM state (pending, hash) is the
+                // LLM runner's business: the LLM reads the conversation in the company's next window and its reading overwrites these Auto fields.
+                opportunity.ApplyClassification(ToUpdate(result with { IsRulesFallback = true }), now);
+                conversation.CompleteRulesPass(now);
+            }
+
             await db.SaveChangesAsync(budget.Token);
             await transaction.CommitAsync(budget.Token);
 
@@ -116,15 +133,24 @@ public sealed class ConversationClassificationRunner(
         return claimed.FirstOrDefault();
     }
 
-    private static async Task<ConversationSnapshot> ReadSnapshotAsync(ApplicationDbContext db, Conversation conversation, CancellationToken cancellationToken)
+    /// <summary>
+    /// The latest messages (with their ids) and the branch: exactly what the rules classifier read before, in two queries. With
+    /// <paramref name="includeKnownValues"/> (the LLM path) each message is read <see cref="ReadCharactersPerMessage"/> long (a number
+    /// straddling the cap is masked before the cap is applied), and one more query reads what the system already knows: the contact's
+    /// display name and WhatsApp id, the assigned advisor's name and the channel number. Those values are only used to mask them before any
+    /// text leaves the process and as inputs of the snapshot hash; they are never logged. Runs under the tenant's query filters (the caller
+    /// sets the tenant first).
+    /// </summary>
+    internal static async Task<ConversationSnapshot> ReadSnapshotAsync(ApplicationDbContext db, Conversation conversation, bool includeKnownValues, CancellationToken cancellationToken)
     {
         // The latest messages, then put back in conversation order. SentAt has a resolution of one second, so the tie-breakers (arrival,
         // then id) only make the order stable.
+        var characters = includeKnownValues ? ReadCharactersPerMessage : MaxCharactersPerMessage;
         var messages = await db.Messages.AsNoTracking()
             .Where(m => m.ConversationId == conversation.Id)
             .OrderByDescending(m => m.SentAt).ThenByDescending(m => m.CreatedAt).ThenByDescending(m => m.Id)
             .Take(MaxMessagesPerConversation)
-            .Select(m => new SnapshotMessage(m.Direction, m.Type, m.Text == null ? null : m.Text.Substring(0, MaxCharactersPerMessage), m.SentAt))
+            .Select(m => new SnapshotMessage(m.Direction, m.Type, m.Text == null ? null : m.Text.Substring(0, characters), m.SentAt, m.Id, m.Sender))
             .ToListAsync(cancellationToken);
         messages.Reverse();
 
@@ -133,12 +159,37 @@ public sealed class ConversationClassificationRunner(
             .Select(b => b.Name)
             .FirstOrDefaultAsync(cancellationToken);
 
+        if (!includeKnownValues)
+        {
+            return new ConversationSnapshot(
+                conversation.Id, branchName, conversation.StartedAt, conversation.FirstInboundAt, conversation.FirstResponseAt, messages, conversation.TenantId);
+        }
+
+        var known = await db.Conversations.AsNoTracking()
+            .Where(c => c.Id == conversation.Id)
+            .Select(c => new
+            {
+                ContactName = db.Contacts.Where(x => x.Id == c.ContactId).Select(x => x.DisplayName).FirstOrDefault(),
+                ContactWaId = db.Contacts.Where(x => x.Id == c.ContactId).Select(x => x.WaId).FirstOrDefault(),
+                AdvisorName = db.Advisors.Where(a => a.Id == c.AdvisorId).Select(a => a.Name).FirstOrDefault(),
+                ChannelNumber = db.WhatsAppChannels.Where(w => w.Id == c.ChannelId).Select(w => w.DisplayPhoneNumber).FirstOrDefault(),
+            })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        var knownNames = new[] { known?.ContactName, known?.AdvisorName, branchName }
+            .Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n!).Distinct(StringComparer.Ordinal).ToList();
+        var knownNumbers = new[] { known?.ContactWaId, known?.ChannelNumber }
+            .Select(n => n is null ? string.Empty : new string([.. n.Where(char.IsAsciiDigit)]))
+            .Where(n => n.Length > 0).Distinct(StringComparer.Ordinal).ToList();
+
         return new ConversationSnapshot(
-            conversation.Id, branchName, conversation.StartedAt, conversation.FirstInboundAt, conversation.FirstResponseAt, messages);
+            conversation.Id, branchName, conversation.StartedAt, conversation.FirstInboundAt, conversation.FirstResponseAt, messages,
+            conversation.TenantId, knownNames, knownNumbers, known?.ContactName, known?.AdvisorName);
     }
 
     /// <summary>What the opportunity stores of a result. The rule codes are joined within the column; the outcome becomes the stage (Undetermined: none).</summary>
-    public static ClassificationUpdate ToUpdate(ClassificationResult result)
+    /// <param name="provider">Who produced it: the per-field provenance (<c>*ClassifiedBy</c>). A rules fallback (<see cref="ClassificationResult.IsRulesFallback"/>) is always Rules.</param>
+    public static ClassificationUpdate ToUpdate(ClassificationResult result, ClassifierProvider provider = ClassifierProvider.Rules)
     {
         var stage = result.Outcome switch
         {
@@ -155,7 +206,10 @@ public sealed class ConversationClassificationRunner(
             stage,
             stage == Domain.Enums.OpportunityStage.Lost ? result.LossReason : null,
             result.Confidence,
-            JoinWithin(result.RuleCodes, Opportunity.ClassificationRulesMaxLength));
+            JoinWithin(result.RuleCodes, Opportunity.ClassificationRulesMaxLength),
+            provider,
+            result.IsRulesFallback,
+            result.ClosingPoint);
     }
 
     // Whole codes only: a code cut in half would be a different, meaningless code.
@@ -181,10 +235,10 @@ public sealed class ConversationClassificationRunner(
         return joined.Length == 0 ? null : joined.ToString();
     }
 
-    private async Task SetTimeoutsAsync(ApplicationDbContext db, CancellationToken cancellationToken)
+    internal static async Task SetTimeoutsAsync(ApplicationDbContext db, int processingTimeoutSeconds, CancellationToken cancellationToken)
     {
         // set_config(..., is_local = true) is SET LOCAL with a parameter: the settings end with the transaction.
-        var value = $"{options.ProcessingTimeoutSeconds}s";
+        var value = $"{processingTimeoutSeconds}s";
         await db.Database.ExecuteSqlAsync($"SELECT set_config('statement_timeout', {value}, true)", cancellationToken);
         await db.Database.ExecuteSqlAsync($"SELECT set_config('idle_in_transaction_session_timeout', {value}, true)", cancellationToken);
     }

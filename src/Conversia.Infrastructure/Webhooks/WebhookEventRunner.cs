@@ -82,18 +82,19 @@ public sealed class WebhookEventRunner(
         var now = UtcNow();
 
         // Across all tenants on purpose: the queue is shared. LIMIT is inside the locking query, so only the claimed row is locked.
-        // Only the events of companies that are Active: those of a pending or suspended one stay pending, untouched, and are picked up
-        // again when the company is activated (the EXISTS is not in the FROM, so it locks nothing of Tenants).
-        var active = nameof(TenantStatus.Active);
+        // Only the events of companies that receive (TenantIngestion: Active, Paused, Suspended for a late payment): those of a pending, a
+        // manually suspended or a cancelled one stay pending, untouched (the EXISTS is not in the FROM, so it locks nothing of Tenants).
+#pragma warning disable EF1002 // the spliced condition is TenantIngestion's constant, built from enum names; the time is a parameter
         var claimed = await db.WebhookEvents
-            .FromSql($"""
+            .FromSqlRaw($$"""
                 SELECT * FROM "WebhookEvents"
-                WHERE "Status" = 'Pending' AND "NextAttemptAt" <= {now}
-                  AND EXISTS (SELECT 1 FROM "Tenants" WHERE "Tenants"."Id" = "WebhookEvents"."TenantId" AND "Tenants"."Status" = {active})
+                WHERE "Status" = 'Pending' AND "NextAttemptAt" <= {0}
+                  AND EXISTS (SELECT 1 FROM "Tenants" WHERE "Tenants"."Id" = "WebhookEvents"."TenantId" AND {{TenantIngestion.AcceptsWebhooksSql}})
                 ORDER BY "NextAttemptAt", "ReceivedAt"
                 LIMIT 1
                 FOR UPDATE SKIP LOCKED
-                """)
+                """, now)
+#pragma warning restore EF1002
             .IgnoreQueryFilters()
             .ToListAsync(cancellationToken);
 
@@ -140,7 +141,15 @@ public sealed class WebhookEventRunner(
             return;
         }
 
-        var webhookEvent = await db.WebhookEvents.SingleAsync(e => e.Id == claimed.EventId, budget.Token);
+        var webhookEvent = await db.WebhookEvents.SingleOrDefaultAsync(e => e.Id == claimed.EventId, budget.Token);
+        if (webhookEvent is null)
+        {
+            // Deleted between the claim and now: the company removed its sandbox data (docs/SANDBOX.md), which takes this same lock and
+            // deletes the sandbox deliveries still in the queue. There is nothing to process and nothing failed.
+            logger.LogInformation("Webhook event {EventId} was deleted before it could be processed; nothing to do.", claimed.EventId);
+            return;
+        }
+
         if (webhookEvent.Status != WebhookEventStatus.Pending)
         {
             return; // finished meanwhile by another worker whose lease on it had expired
@@ -160,6 +169,14 @@ public sealed class WebhookEventRunner(
 
         webhookEvent.RecordParseCounts(result.Skipped, result.Statuses, result.MessagesStored, result.MessagesAlreadyStored);
         webhookEvent.MarkProcessed(UtcNow());
+        if (result.Suppressed > 0)
+        {
+            // The raw delivery carries the messages of a suppressed contact (it was queued before the suppression, or re-sent): it goes now,
+            // in the same transaction. Whatever else it carried is already stored as messages; only its raw copy is lost.
+            db.WebhookEvents.Remove(webhookEvent);
+            logger.LogInformation("Webhook event {EventId} carried messages of a suppressed contact and was deleted after processing.", webhookEvent.Id);
+        }
+
         await db.SaveChangesAsync(budget.Token);
         await transaction.CommitAsync(budget.Token);
 
@@ -180,17 +197,15 @@ public sealed class WebhookEventRunner(
     //
     // It is also why two ingestion workers cannot deadlock on the conversation rows they lock afterwards (FindOpenAsync, FOR UPDATE): they are
     // taken only while holding this lock, so two transactions of one tenant never run together, and conversations never cross tenants. The jobs
-    // that do touch conversation rows meanwhile (closing, classification) use SKIP LOCKED and never wait. See docs/WEBHOOKS.md, "Lock order".
+    // that do touch conversation rows meanwhile (closing, classification) use SKIP LOCKED and never wait. A person sending a message takes
+    // this same lock (waiting for it) before the conversation row, so it queues behind a delivery instead of crossing it.
+    // See docs/WEBHOOKS.md, "Lock order".
     private async Task<bool> TryLockTenantAsync(ApplicationDbContext db, Guid tenantId, CancellationToken cancellationToken)
     {
-        var key = tenantId.ToString();
         var deadline = timeProvider.GetTimestamp();
         while (true)
         {
-            var acquired = await db.Database
-                .SqlQuery<bool>($"SELECT pg_try_advisory_xact_lock(hashtextextended({key}, 0)) AS \"Value\"")
-                .SingleAsync(cancellationToken);
-            if (acquired)
+            if (await TenantIngestionLock.TryAcquireAsync(db, tenantId, cancellationToken))
             {
                 return true;
             }
@@ -204,13 +219,9 @@ public sealed class WebhookEventRunner(
         }
     }
 
-    private async Task SetTimeoutsAsync(ApplicationDbContext db, CancellationToken cancellationToken)
-    {
-        // set_config(..., is_local = true) is SET LOCAL with a parameter: the settings end with the transaction.
-        var value = $"{options.ProcessingTimeoutSeconds}s";
-        await db.Database.ExecuteSqlAsync($"SELECT set_config('statement_timeout', {value}, true)", cancellationToken);
-        await db.Database.ExecuteSqlAsync($"SELECT set_config('idle_in_transaction_session_timeout', {value}, true)", cancellationToken);
-    }
+    // No lock_timeout here: the worker never waits for the tenant lock (it tries it) and its row locks are bounded by statement_timeout.
+    private Task SetTimeoutsAsync(ApplicationDbContext db, CancellationToken cancellationToken)
+        => TransactionTimeouts.SetLocalAsync(db, TimeSpan.FromSeconds(options.ProcessingTimeoutSeconds), lockTimeout: null, cancellationToken);
 
     // ---- Bookkeeping: fresh scope, fresh transaction, no tenant context (the event is addressed by id). Never throws. ----
 
