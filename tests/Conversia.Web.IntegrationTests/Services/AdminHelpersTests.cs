@@ -166,6 +166,17 @@ public class AdminHelpersTests
     }
 
     [Fact]
+    public void A_permission_change_by_the_administrator_names_the_permission_in_words()
+    {
+        var granted = AuditFormat.Describe(Entry("user.permission_granted", """{"userId":"9b2f1c3e-0000-4000-8000-000000000001","permission":"BillingManage"}"""));
+        var revoked = AuditFormat.Describe(Entry("user.permission_revoked", """{"userId":"9b2f1c3e-0000-4000-8000-000000000001","permission":"BillingManage"}"""));
+
+        Assert.Equal($"Concedió el permiso «{PermissionLabels.For(Conversia.Domain.Enums.Permission.BillingManage)}»", granted.Title);
+        Assert.Equal($"Revocó el permiso «{PermissionLabels.For(Conversia.Domain.Enums.Permission.BillingManage)}»", revoked.Title);
+        Assert.Equal("Usuario 9b2f1c3e-0000-4000-8000-000000000001", granted.Detail);
+    }
+
+    [Fact]
     public void A_status_change_names_both_statuses_and_the_reason_when_there_is_one()
     {
         var text = AuditFormat.Describe(Entry("tenant.status_changed", """{"from":"Suspended","to":"Active","reason":"Pagó"}"""));
