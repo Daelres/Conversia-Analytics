@@ -9,7 +9,9 @@ namespace Conversia.Application.Classification.Llm;
 public sealed record LlmCoordinatorSettings(int MaxFallbackRetries, TimeSpan RetryDelay, bool IncludeSandbox, TimeSpan ProbeDeferral, int MaxJitterSeconds, LlmPricing Pricing, bool SandboxOnly = false);
 
 /// <param name="LastLlmSnapshotHash">The hash of the LLM reading applied now (<c>Conversation.LastLlmSnapshotHash</c>), if any.</param>
-public sealed record ClassificationContext(Guid TenantId, Guid ConversationId, bool IsSandbox, string? LastLlmSnapshotHash);
+/// <param name="ContactIsAutomatedSender">Whether the conversation's contact is flagged or confirmed as an automated sender.</param>
+public sealed record ClassificationContext(
+    Guid TenantId, Guid ConversationId, bool IsSandbox, string? LastLlmSnapshotHash, bool ContactIsAutomatedSender = false);
 
 /// <summary>How the runner finishes the claimed conversation.</summary>
 public enum ClassificationCompletion
@@ -34,7 +36,7 @@ public sealed record LlmCallReport(
 
 /// <param name="Applied">What to write to the opportunity; null for <see cref="ClassificationCompletion.Unchanged"/>.</param>
 /// <param name="Reason">Why, as a short code (<c>llm</c>, <c>content_failure</c>, <c>transport_failure</c>, <c>breaker_open</c>,
-/// <c>probe_in_flight</c>, <c>hash_unchanged</c>, <c>no_customer_text</c>, <c>sandbox_excluded</c>, <c>not_admitted:*</c>).</param>
+/// <c>probe_in_flight</c>, <c>hash_unchanged</c>, <c>no_customer_text</c>, <c>sandbox_excluded</c>, <c>automated_sender</c>, <c>not_admitted:*</c>).</param>
 /// <param name="SnapshotHash">With <see cref="ClassificationCompletion.Llm"/> and <see cref="ClassificationCompletion.Unchanged"/>: the hash to keep.</param>
 /// <param name="CountAsLlmFailure">With <see cref="ClassificationCompletion.RulesFallback"/>: a content failure, counted in <c>LlmFailures</c>.</param>
 /// <param name="AttemptedAt">With <see cref="ClassificationCompletion.RulesFallback"/>: the attempt time to record (later than now defers the next claim).</param>
@@ -135,6 +137,11 @@ public sealed class ClassificationCoordinator
         {
             return Resolved(new ClassificationDecision(
                 ClassificationCompletion.Rules, rules with { IsRulesFallback = true }, "not_admitted:" + admission, null, null, false, now, null));
+        }
+
+        if (context.ContactIsAutomatedSender)
+        {
+            return Resolved(Plain(rules, "automated_sender", now));
         }
 
         var prepared = _llm.Prepare(snapshot);

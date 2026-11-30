@@ -58,6 +58,7 @@ public class AssistantRulesTests
     [InlineData("¿Es real el precio de la promoción?")]
     [InlineData("¿Cuánto vale?")]
     [InlineData("¿La depilación es para personas con piel morena?")]
+    [InlineData("Esta es una respuesta automática")]
     public void An_ordinary_question_is_not_a_bot_question(string text) => Assert.False(AssistantRules.AsksIfAssistant(text));
 
     [Theory]
@@ -193,7 +194,7 @@ public class AssistantRulesTests
     private static AssistantFacts Eligible() => new(
         GlobalEnabled: true, CompanyBlocked: false, CompanyActive: true, AiEnabled: true, AssistantEnabled: true, ChannelActive: true,
         ChannelAssistantEnabled: true, SandboxMatches: true, ConversationOpen: true, AwaitingReply: true, WindowOpen: true, WithinActiveHours: true,
-        Admitted: true);
+        Admitted: true, AutomatedSender: false);
 
     [Fact]
     public void Everything_in_order_proceeds()
@@ -210,6 +211,7 @@ public class AssistantRulesTests
         { nameof(AssistantFacts.ChannelAssistantEnabled), AssistantDiscardReasons.ChannelOff },
         { nameof(AssistantFacts.SandboxMatches), AssistantDiscardReasons.SandboxMismatch },
         { nameof(AssistantFacts.ConversationOpen), AssistantDiscardReasons.ConversationClosed },
+        { nameof(AssistantFacts.AutomatedSender), AssistantDiscardReasons.AutomatedSender },
         { nameof(AssistantFacts.AwaitingReply), AssistantDiscardReasons.Answered },
         { nameof(AssistantFacts.WithinActiveHours), AssistantDiscardReasons.OutsideHours },
     };
@@ -246,6 +248,7 @@ public class AssistantRulesTests
         nameof(AssistantFacts.ChannelAssistantEnabled) => facts with { ChannelAssistantEnabled = false },
         nameof(AssistantFacts.SandboxMatches) => facts with { SandboxMatches = false },
         nameof(AssistantFacts.ConversationOpen) => facts with { ConversationOpen = false },
+        nameof(AssistantFacts.AutomatedSender) => facts with { AutomatedSender = true },
         nameof(AssistantFacts.AwaitingReply) => facts with { AwaitingReply = false },
         nameof(AssistantFacts.WithinActiveHours) => facts with { WithinActiveHours = false },
         _ => throw new ArgumentOutOfRangeException(nameof(name)),

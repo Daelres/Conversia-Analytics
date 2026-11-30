@@ -153,6 +153,7 @@ public sealed class AssistantService(
             DisclosureText = settings.DisclosureText,
             HandoffLine = settings.HandoffLine,
             HandoffKeywords = settings.HandoffKeywords,
+            AutomatedSenderPhrases = settings.AutomatedSenderPhrases,
             ToneNotes = settings.ToneNotes,
             Language = settings.Language,
             Channels = lines.OrderBy(c => c.DisplayPhoneNumber, StringComparer.Ordinal).Select(c => new AssistantChannelResponse
@@ -186,7 +187,8 @@ public sealed class AssistantService(
             request.HandoffLine,
             request.HandoffKeywords,
             request.ToneNotes,
-            request.Language));
+            request.Language,
+            request.AutomatedSenderPhrases));
         assistant.Audit(AssistantAuditEntry.Record(tenantId, userId, AssistantAuditActions.SettingsChanged,
             new Dictionary<string, object?> { ["from"] = before, ["to"] = Snapshot(settings) }, Now));
         await assistant.SaveChangesAsync(cancellationToken);
@@ -308,6 +310,7 @@ public sealed class AssistantService(
         ["disclosureText"] = s.DisclosureText,
         ["handoffLine"] = s.HandoffLine,
         ["handoffKeywords"] = s.HandoffKeywords.ToArray(),
+        ["automatedSenderPhrases"] = s.AutomatedSenderPhrases.ToArray(),
         ["toneNotes"] = s.ToneNotes,
     };
 

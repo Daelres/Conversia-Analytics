@@ -26,6 +26,7 @@ public class AssistantSettingsConfiguration : IEntityTypeConfiguration<Assistant
         builder.Property(s => s.DisclosureText).IsRequired().HasMaxLength(AssistantSettings.LineMaxLength);
         builder.Property(s => s.HandoffLine).IsRequired().HasMaxLength(AssistantSettings.LineMaxLength);
         builder.Property(s => s.HandoffKeywords).IsRequired();
+        builder.Property(s => s.AutomatedSenderPhrases).IsRequired().HasDefaultValueSql("'{}'::text[]");
         builder.Property(s => s.ToneNotes).HasMaxLength(AssistantSettings.ToneNotesMaxLength);
         builder.Property(s => s.Language).IsRequired().HasMaxLength(10);
         builder.Ignore(s => s.ReplyDelay);

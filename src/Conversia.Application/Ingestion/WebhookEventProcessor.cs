@@ -19,6 +19,7 @@ public class WebhookEventProcessor : IWebhookEventProcessor
     private readonly IContactSuppressionRepository? _suppressions;
     private readonly IMessageTemplateRepository? _templates;
     private readonly IAssistantSignals? _assistant;
+    private readonly IRecentMessageReader? _recentMessages;
 
     // The conversations of this delivery that got a live (not imported) customer message, and those that got an echo of the phone app.
     private readonly Dictionary<Guid, List<string?>> _customerWrote = [];
@@ -28,9 +29,11 @@ public class WebhookEventProcessor : IWebhookEventProcessor
     public WebhookEventProcessor(
         IWhatsAppChannelRepository channels, IContactRepository contacts, IConversationRepository conversations,
         IMessageRepository messages, TimeProvider timeProvider, WebhookIngestionLimits limits, ILogger<WebhookEventProcessor> logger,
-        IContactSuppressionRepository? suppressions = null, IMessageTemplateRepository? templates = null, IAssistantSignals? assistant = null)
+        IContactSuppressionRepository? suppressions = null, IMessageTemplateRepository? templates = null, IAssistantSignals? assistant = null,
+        IRecentMessageReader? recentMessages = null)
     {
         _assistant = assistant;
+        _recentMessages = recentMessages ?? messages as IRecentMessageReader;
         _templates = templates;
         _suppressions = suppressions;
         _logger = logger;
@@ -119,9 +122,14 @@ public class WebhookEventProcessor : IWebhookEventProcessor
         {
             var times = await _messages.ListTimesAsync(conversation.Id, cancellationToken);
             conversation.ApplyTimeline(ConversationTimeline.From(times)!);
+
+            var contact = contacts.Values.First(c => c.Id == conversation.ContactId);
+            var skipAi = await GateAutomatedSenderAsync(conversation, contact, now, cancellationToken);
+
             // Imported history is read by the rules; by the AI only when the company opted in (each conversation costs, docs/decisiones.md).
-            conversation.RequestClassification(now, includeLlm: !conversation.IsImported || channel.HistoryAiAnalysisEnabled);
-            await SignalAssistantAsync(conversation, channel, now, cancellationToken);
+            var includeLlm = !skipAi && (!conversation.IsImported || channel.HistoryAiAnalysisEnabled);
+            conversation.RequestClassification(now, includeLlm: includeLlm);
+            await SignalAssistantAsync(conversation, channel, now, skipCustomerWrote: skipAi, cancellationToken);
             await _conversations.UpdateAsync(conversation, cancellationToken);
         }
 
@@ -282,9 +290,47 @@ public class WebhookEventProcessor : IWebhookEventProcessor
         return true;
     }
 
+    private async Task<bool> GateAutomatedSenderAsync(Conversation conversation, Contact contact, DateTime now, CancellationToken cancellationToken)
+    {
+        if (contact.AutomatedSender == AutomatedSenderVerdict.Dismissed)
+        {
+            return false;
+        }
+
+        if (contact.IsAutomatedSender)
+        {
+            return true;
+        }
+
+        if (conversation.IsImported || !_customerWrote.ContainsKey(conversation.Id) || _recentMessages is null)
+        {
+            return false;
+        }
+
+        var recent = await _recentMessages.ListRecentAsync(conversation.Id, AutomatedSenderDetector.RepeatedTextWindowCount, cancellationToken);
+        var companyPhrases = _assistant is null ? [] : await _assistant.GetAutomatedSenderPhrasesAsync(cancellationToken);
+        var reason = AutomatedSenderDetector.Detect(recent, companyPhrases);
+        if (reason is null)
+        {
+            return false;
+        }
+
+        if (contact.FlagAutomatedSender(reason, now))
+        {
+            await _contacts.UpdateAsync(contact, cancellationToken);
+            if (_assistant is not null)
+            {
+                await _assistant.CountAutomatedSenderDiscardedAsync(conversation, now, cancellationToken);
+            }
+        }
+
+        return true;
+    }
+
     // The AI sales assistant (docs/ASSISTANT.md): an echo of the phone app is a person answering (it cancels the timer and holds the
     // assistant back); then, if the customer still wrote last, their message arms the timer. Same transaction, same lock as the messages.
-    private async Task SignalAssistantAsync(Conversation conversation, WhatsAppChannel channel, DateTime now, CancellationToken cancellationToken)
+    private async Task SignalAssistantAsync(
+        Conversation conversation, WhatsAppChannel channel, DateTime now, bool skipCustomerWrote, CancellationToken cancellationToken)
     {
         if (_assistant is null)
         {
@@ -296,7 +342,7 @@ public class WebhookEventProcessor : IWebhookEventProcessor
             await _assistant.HumanWroteAsync(conversation, now, echoes, cancellationToken);
         }
 
-        if (_customerWrote.TryGetValue(conversation.Id, out var texts) && conversation.AwaitingReply)
+        if (!skipCustomerWrote && _customerWrote.TryGetValue(conversation.Id, out var texts) && conversation.AwaitingReply)
         {
             await _assistant.CustomerWroteAsync(conversation, channel, now, texts, cancellationToken);
         }

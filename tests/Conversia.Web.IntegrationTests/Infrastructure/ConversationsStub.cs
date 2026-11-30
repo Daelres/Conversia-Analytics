@@ -121,6 +121,10 @@ internal sealed class ConversationsStub
     /// <summary>The AI sales assistant's state of every conversation (docs/ASSISTANT.md): not available by default.</summary>
     public Conversia.Application.DTOs.Assistant.ConversationAssistantResponse Assistant { get; set; } = new();
 
+    public bool IsAutomatedSender { get; set; }
+
+    public string? AutomatedSenderReason { get; set; }
+
     /// <summary>What the write endpoints answered, for the assertions that follow a post.</summary>
     public int Total { get; set; } = -1;
 
@@ -155,6 +159,7 @@ internal sealed class ConversationsStub
             ("POST", _) when IdOf(path, "/messages") is { } id => Send(id, request),
             ("PUT", _) when IdOf(path, "/advisor") is { } id => Assign(id, request),
             ("PUT", _) when IdOf(path, "/opportunity") is { } id => Outcome(id, request),
+            ("PUT", _) when IdOf(path, "/automated-sender") is { } id => SetAutomatedSender(id),
             _ => null,
         };
         return Task.FromResult(answer);
@@ -198,6 +203,8 @@ internal sealed class ConversationsStub
         var detail = ToDetail(item, messages);
         detail.AiAnalyzedAt = AiAnalyzedAt;
         detail.HasOlderMessages = HasOlderMessages;
+        detail.IsAutomatedSender = IsAutomatedSender;
+        detail.AutomatedSenderReason = AutomatedSenderReason;
 
         // The window as the API stamps it (docs/MESSAGING.md): open unless a test closes it.
         detail.LastInboundAt = DateTime.UtcNow.AddHours(WindowOpen ? -1 : -30);
@@ -239,6 +246,9 @@ internal sealed class ConversationsStub
         var item = All.FirstOrDefault(c => c.Id == id);
         return item is null ? FakeBackend.Raw(HttpStatusCode.NotFound, null) : FakeBackend.Answer(HttpStatusCode.OK, item.Opportunity);
     }
+
+    private HttpResponseMessage SetAutomatedSender(Guid id)
+        => All.All(c => c.Id != id) ? FakeBackend.Raw(HttpStatusCode.NotFound, null) : FakeBackend.Raw(HttpStatusCode.NoContent, null);
 
     private UserProfileResponse Member(BackendRequest request)
     {

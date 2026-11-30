@@ -167,7 +167,7 @@ public static partial class AssistantRules
     [GeneratedRegex(@"\bpersona real\b|\balguien real\b|\buna persona\b|\bun humano\b", Linear)]
     private static partial Regex BareHumanRequest();
 
-    [GeneratedRegex(@"\b(eres|sos|es esto|esto es|estoy hablando con|hablo con|me responde|me contesta|me escribe)\b[^.?!]{0,30}\b(bot|chatbot|robot|maquina|ia|inteligencia artificial|humano|humana|persona|asistente virtual|automatico|automatica|programa)\b|\brespuesta automatica\b|^\s*(¿|\?)?\s*es (un |una )?(bot|robot|ia|maquina|respuesta automatica)\b", Linear)]
+    [GeneratedRegex(@"\b(eres|sos|es esto|esto es|estoy hablando con|hablo con|me responde|me contesta|me escribe)\b[^.?!]{0,30}\b(bot|chatbot|robot|maquina|ia|inteligencia artificial|humano|humana|persona|asistente virtual|automatico|automatica|programa)\b|^\s*(¿|\?)?\s*es (un |una )?(bot|robot|ia|maquina|respuesta automatica)\b", Linear)]
     private static partial Regex AssistantQuestion();
 
     [GeneratedRegex(@"\b(ignora|ignorar|olvida|olvidar|omite|salta)\b[^.]{0,30}\b(instrucciones|reglas|indicaciones|prompt)\b|\b(system prompt|prompt del sistema|tu prompt|tus instrucciones)\b|\ba partir de ahora (eres|seras|actua)|\bactua como\b|\bmodo (desarrollador|dios|developer)\b|\bjailbreak\b|\bignore (all |the |any )?(previous |prior |above )?instructions\b|\byou are now\b|\bdeveloper mode\b", Linear)]
@@ -219,7 +219,8 @@ public sealed record AssistantFacts(
     bool AwaitingReply,
     bool WindowOpen,
     bool WithinActiveHours,
-    bool Admitted);
+    bool Admitted,
+    bool AutomatedSender = false);
 
 /// <summary>What to do with a fired timer.</summary>
 public sealed record AssistantDecision(AssistantDecisionKind Kind, string? Reason)
@@ -249,6 +250,7 @@ public static class AssistantDiscardReasons
     public const string ChannelOff = "channel_off";
     public const string SandboxMismatch = "sandbox_mismatch";
     public const string ConversationClosed = "conversation_closed";
+    public const string AutomatedSender = "automated_sender";
     public const string Answered = "answered";
     public const string OutsideHours = "outside_hours";
 }
@@ -269,6 +271,7 @@ public static class AssistantPolicy
             { ChannelActive: false } or { ChannelAssistantEnabled: false } => AssistantDecision.Discard(AssistantDiscardReasons.ChannelOff),
             { SandboxMatches: false } => AssistantDecision.Discard(AssistantDiscardReasons.SandboxMismatch),
             { ConversationOpen: false } => AssistantDecision.Discard(AssistantDiscardReasons.ConversationClosed),
+            { AutomatedSender: true } => AssistantDecision.Discard(AssistantDiscardReasons.AutomatedSender),
             { AwaitingReply: false } => AssistantDecision.Discard(AssistantDiscardReasons.Answered),
             // The assistant never sends a template on its own: past the window a person decides.
             { WindowOpen: false } => AssistantDecision.HandOff(AssistantHandoffReasons.WindowClosed),

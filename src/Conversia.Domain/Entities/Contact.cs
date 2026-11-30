@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Conversia.Domain.Common;
 using Conversia.Domain.Enums;
 using Conversia.Domain.Exceptions;
@@ -5,11 +6,13 @@ using Conversia.Domain.Exceptions;
 namespace Conversia.Domain.Entities;
 
 /// <summary>A customer, identified inside the tenant by the digits of their WhatsApp id.</summary>
-public class Contact : BaseEntity
+public partial class Contact : BaseEntity
 {
     public const int DisplayNameMaxLength = 200;
     public const int MinWaIdLength = 7;
     public const int MaxWaIdLength = 15;
+    public const int AutomatedSenderReasonMaxLength = 40;
+    public const string MarkedByUserReason = "marked_by_user";
 
     public static readonly string WaIdRuleMessage =
         $"El identificador de WhatsApp debe tener entre {MinWaIdLength} y {MaxWaIdLength} dígitos (con un '+' inicial opcional).";
@@ -60,6 +63,52 @@ public class Contact : BaseEntity
 
     /// <summary>The user who last set, confirmed or reverted a profile field; null when the last change was automatic. An id only.</summary>
     public Guid? ProfileChangedBy { get; private set; }
+
+    public AutomatedSenderVerdict AutomatedSender { get; private set; } = AutomatedSenderVerdict.None;
+
+    public string? AutomatedSenderReason { get; private set; }
+
+    public DateTime? AutomatedSenderAt { get; private set; }
+
+    public bool IsAutomatedSender => AutomatedSender is AutomatedSenderVerdict.Detected or AutomatedSenderVerdict.Confirmed;
+
+    /// <summary>Flags the contact as an automated sender only from <see cref="AutomatedSenderVerdict.None"/>; never overrides <see cref="AutomatedSenderVerdict.Dismissed"/> or <see cref="AutomatedSenderVerdict.Confirmed"/>.</summary>
+    public bool FlagAutomatedSender(string reason, DateTime utcNow)
+    {
+        if (string.IsNullOrEmpty(reason) || reason.Length > AutomatedSenderReasonMaxLength || !AutomatedSenderReasonPattern().IsMatch(reason))
+        {
+            throw new DomainException("El motivo de remitente automático no es válido.");
+        }
+
+        if (AutomatedSender != AutomatedSenderVerdict.None)
+        {
+            return false;
+        }
+
+        AutomatedSender = AutomatedSenderVerdict.Detected;
+        AutomatedSenderReason = reason;
+        AutomatedSenderAt = UtcTime.Normalize(utcNow);
+        return true;
+    }
+
+    /// <summary>Marks the contact as a confirmed automated sender by an advisor.</summary>
+    public void MarkAutomatedSender(DateTime utcNow)
+    {
+        AutomatedSender = AutomatedSenderVerdict.Confirmed;
+        AutomatedSenderReason = MarkedByUserReason;
+        AutomatedSenderAt = UtcTime.Normalize(utcNow);
+    }
+
+    /// <summary>Dismisses the automated-sender verdict; sticky so automatic detection never flags this contact again.</summary>
+    public void DismissAutomatedSender(DateTime utcNow)
+    {
+        AutomatedSender = AutomatedSenderVerdict.Dismissed;
+        AutomatedSenderReason = null;
+        AutomatedSenderAt = UtcTime.Normalize(utcNow);
+    }
+
+    [GeneratedRegex("^[a-z][a-z0-9_]*$")]
+    private static partial Regex AutomatedSenderReasonPattern();
 
     /// <summary>
     /// The profile an LLM read in the conversation. A field is written only when it was determined (a range, a gender other than

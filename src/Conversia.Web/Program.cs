@@ -71,6 +71,40 @@ app.MapPermissionEndpoints();
 app.MapInboxEndpoints();
 app.MapMediaEndpoints();
 app.MapReportEndpoints();
+app.MapPost("/conversaciones/{id:guid}/remitente-automatico", async (Guid id, HttpContext context, IApiClient api, CancellationToken cancellationToken) =>
+{
+    if (!context.Request.HasFormContentType)
+    {
+        return Results.LocalRedirect($"/conversaciones/{id}");
+    }
+
+    var form = await context.Request.ReadFormAsync(cancellationToken);
+    if (!bool.TryParse(form["automated"], out var automated))
+    {
+        return Results.LocalRedirect($"/conversaciones/{id}");
+    }
+
+    var token = await context.GetApiTokenAsync();
+    if (token is null)
+    {
+        await context.SignOutApiUserAsync();
+        return Results.LocalRedirect(AuthenticationExtensions.LoginPath);
+    }
+
+    var result = await api.SetAutomatedSenderAsync(token, id, automated, cancellationToken);
+    if (result.Status == ApiResultStatus.TenantNotActive)
+    {
+        return Results.LocalRedirect(LocalReturnUrl.PendingAccount);
+    }
+
+    if (result.Status == ApiResultStatus.Unauthorized)
+    {
+        await context.SignOutApiUserAsync();
+        return Results.LocalRedirect(AuthenticationExtensions.LoginPath);
+    }
+
+    return Results.LocalRedirect($"/conversaciones/{id}");
+}).RequireAuthorization().RequireValidAntiforgery();
 app.MapRazorComponents<App>();
 
 app.Run();

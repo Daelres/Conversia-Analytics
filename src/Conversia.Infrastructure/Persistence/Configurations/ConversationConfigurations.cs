@@ -32,6 +32,9 @@ public class ContactConfiguration : IEntityTypeConfiguration<Contact>
         builder.Property(c => c.ProfileClassifiedBy).HasConversion<string>().HasMaxLength(EnumColumns.MaxLength);
         builder.Property(c => c.ProfileChangedAt);
         builder.Property(c => c.ProfileChangedBy);
+        builder.Property(c => c.AutomatedSender).IsRequired().HasConversion<string>().HasMaxLength(EnumColumns.MaxLength).HasDefaultValue(AutomatedSenderVerdict.None);
+        builder.Property(c => c.AutomatedSenderReason).HasMaxLength(Contact.AutomatedSenderReasonMaxLength);
+        builder.Property(c => c.AutomatedSenderAt);
         builder.Property(c => c.CreatedAt).IsRequired();
         builder.Property(c => c.UpdatedAt);
 

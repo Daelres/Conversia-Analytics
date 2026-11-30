@@ -119,6 +119,23 @@ public class AssistantPagesTests(TestApiFactory api)
         Assert.Equal("Detenido por el administrador", after.Document.QuerySelector("[data-testid=assistant-company]")!.TextContent.Trim());
         Assert.Empty(SpanishUi.Leaks(SpanishUi.Extract(after)));
     }
+
+    [Fact]
+    public async Task The_automated_sender_phrases_field_round_trips()
+    {
+        var owner = await ApiSeed.RegisterOwnerAsync(api, "asistente-frases");
+        using var host = WebTestHost.Create(api);
+        using var session = await WebFlows.SignedInAsync(host, owner.Email);
+        var page = (await session.GetAsync(SettingsPage)).ShouldBe(HttpStatusCode.OK);
+
+        var saved = await session.SubmitAsync(FormModel.From(page, Form(page, "assistant-settings-form"))
+            .Set("AutomatedSenderPhrases", "catalogo automatico\nre:^bot\\s+\\d+$"));
+        var after = (await session.FollowAsync(saved.ShouldRedirectTo($"{SettingsPage}?aviso=guardado"))).ShouldBe(HttpStatusCode.OK);
+
+        var textarea = after.Document.QuerySelector("[data-testid=assistant-automated-sender-phrases]")!;
+        Assert.Contains("catalogo automatico", textarea.TextContent);
+        Assert.Contains("re:^bot\\s+\\d+$", textarea.TextContent);
+    }
 }
 
 /// <summary>The conversation view with the assistant (stubbed API): its state, the reason of a handoff, take over and hand back.</summary>
@@ -172,5 +189,57 @@ public class AssistantConversationViewTests
 
         Assert.Null(page.Document.QuerySelector("[data-testid=assistant-card]"));
         Assert.Null(page.Document.QuerySelector("[data-testid=assistant-take-over]"));
+    }
+
+    [Fact]
+    public async Task The_conversation_detail_shows_automated_sender_badge_and_toggle_button_posts()
+    {
+        using var harness = ConversationsHarness.Create(configure: stub =>
+        {
+            stub.IsAutomatedSender = true;
+            stub.AutomatedSenderReason = "auto_reply_phrase";
+        });
+
+        using var session = await harness.SignInAsync();
+        var page = (await session.GetAsync(Url(ConversationsStub.Won))).ShouldBe(HttpStatusCode.OK);
+        var chip = page.Document.QuerySelector("[data-testid=automated-sender-chip]")!;
+        Assert.Contains("Remitente automático", chip.TextContent);
+        Assert.Equal("Respuesta automática detectada", chip.GetAttribute("title"));
+        Assert.NotNull(page.Document.QuerySelector("[data-testid=automated-sender-dismiss]"));
+
+        var form = page.FindForm(f => f.GetAttribute("data-testid") == "automated-sender-form", "automated-sender form");
+        var posted = await session.SubmitAsync(FormModel.From(page, form));
+        posted.ShouldRedirectTo(Url(ConversationsStub.Won));
+        var put = Assert.Single(harness.Backend.DataRequests, r => r.Method == HttpMethod.Put && r.Path.EndsWith("/automated-sender", StringComparison.Ordinal));
+        Assert.Contains("false", put.Body!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task The_inbox_row_shows_automated_sender_badge()
+    {
+        using var harness = ConversationsHarness.Create();
+        harness.Stub.Overrides["GET /api/inbox"] = _ => FakeBackend.Answer(HttpStatusCode.OK, new Conversia.Application.DTOs.Inbox.InboxResponse
+        {
+            Items =
+            [
+                new Conversia.Application.DTOs.Inbox.InboxItem
+                {
+                    Id = ConversationsStub.Waiting,
+                    ContactWaId = "573009990001",
+                    BranchId = ConversationsStub.Norte,
+                    BranchName = "Norte",
+                    Status = "Open",
+                    LastMessageAt = DateTime.UtcNow,
+                    WindowOpen = true,
+                    IsAutomatedSender = true,
+                    AutomatedSenderReason = "fast_replies",
+                },
+            ],
+        });
+
+        var page = (await harness.OpenAsync("/bandeja")).ShouldBe(HttpStatusCode.OK);
+        var badge = page.Document.QuerySelector("[data-testid=badge-automated-sender]")!;
+        Assert.Contains("Remitente automático", badge.TextContent);
+        Assert.Equal("Responde en segundos", badge.GetAttribute("title"));
     }
 }

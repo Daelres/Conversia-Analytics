@@ -720,4 +720,119 @@ public class AssistantTests
 
         Assert.Null(await StateAsync(conversation.Id));
     }
+
+    // ---- Automated senders ----------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task AnAutoReplyPhrase_ArmsNoTimer_FlagsContact_AndLeavesConversationNotLlmPending()
+    {
+        using var c = await StartAsync();
+        var conversation = await SandboxConversationAsync(c, "Este es un mensaje automático, no responda a este mensaje");
+
+        Assert.Null(await StateAsync(conversation.Id));
+        var snap = await SnapshotAsync(Services, c.TenantId);
+        var contact = Assert.Single(snap.Contacts, x => x.Id == conversation.ContactId);
+        Assert.Equal((AutomatedSenderVerdict.Detected, "auto_reply_phrase"), (contact.AutomatedSender, contact.AutomatedSenderReason));
+        var stored = Assert.Single(snap.Conversations, x => x.Id == conversation.Id);
+        Assert.False(stored.LlmPending);
+    }
+
+    [Fact]
+    public async Task ANormalCustomerMessage_StillArmsTheTimer()
+    {
+        using var c = await StartAsync();
+        var conversation = await SandboxConversationAsync(c, "Hola, vi la promoción, ¿cuánto cuesta?");
+
+        var state = await StateAsync(conversation.Id);
+        Assert.NotNull(state);
+        Assert.Equal(AssistantState.Waiting, state!.State);
+    }
+
+    [Fact]
+    public async Task ADismissedContact_WritingAnAutoReplyPhrase_StillArmsTheTimer()
+    {
+        using var c = await StartAsync();
+        var conversation = await SandboxConversationAsync(c, "Hola, quiero información");
+        var dismiss = await c.Owner.PutAsJsonAsync($"/api/conversations/{conversation.Id}/automated-sender", new { automated = false });
+        Assert.Equal(HttpStatusCode.NoContent, dismiss.StatusCode);
+
+        await CustomerWritesAsync(c, conversation.Id, "Este es un mensaje automático, no responda a este mensaje");
+
+        var state = await StateAsync(conversation.Id);
+        Assert.NotNull(state);
+        Assert.Equal(AssistantState.Waiting, state!.State);
+    }
+
+    [Fact]
+    public async Task ATimerArmedBeforeMarkingAutomatedSender_IsDiscardedWithoutCallingTheModel()
+    {
+        using var c = await StartAsync();
+        var conversation = await SandboxConversationAsync(c, "Hola, quisiera información");
+        Assert.Equal(AssistantState.Waiting, (await StateAsync(conversation.Id))!.State);
+
+        using (var scope = Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var contact = await db.Contacts.IgnoreQueryFilters().FirstAsync(x => x.Id == conversation.ContactId);
+            contact.MarkAutomatedSender(DateTime.UtcNow);
+            await db.SaveChangesAsync();
+        }
+
+        await FireAsync();
+
+        Assert.DoesNotContain(Scripted.Requests, r => r.ConversationId == conversation.Id);
+        Assert.Equal(AssistantState.Off, (await StateAsync(conversation.Id))!.State);
+        Assert.Equal(1, (await CountsAsync(c.TenantId))["discarded.automated_sender"]);
+    }
+
+    [Fact]
+    public async Task FastReplies_TwoTextRepliesOneSecondAfterOutbound_FlagFastReplies()
+    {
+        using var c = await StartAsync();
+        var conversation = await SandboxConversationAsync(c, "Hola");
+
+        var send1 = await c.Owner.PostAsJsonAsync($"/api/conversations/{conversation.Id}/messages", new { text = "Hola, ¿en qué te ayudo?" });
+        Assert.Equal(HttpStatusCode.Created, send1.StatusCode);
+        await Task.Delay(1100);
+        await CustomerWritesAsync(c, conversation.Id, "Recibimos tu mensaje, pronto te atendemos");
+
+        var send2 = await c.Owner.PostAsJsonAsync($"/api/conversations/{conversation.Id}/messages", new { text = "¿Algo más?" });
+        Assert.Equal(HttpStatusCode.Created, send2.StatusCode);
+        await Task.Delay(1100);
+        await CustomerWritesAsync(c, conversation.Id, "Gracias, un momento por favor mientras revisamos");
+
+        var contact = Assert.Single((await SnapshotAsync(Services, c.TenantId)).Contacts, x => x.Id == conversation.ContactId);
+        Assert.Equal((AutomatedSenderVerdict.Detected, "fast_replies"), (contact.AutomatedSender, contact.AutomatedSenderReason));
+    }
+
+    [Fact]
+    public async Task AutomatedSenderEndpoint_Marks_Dismisses_Returns404CrossTenant_And403WithoutPermission()
+    {
+        using var c = await StartAsync();
+        using var other = await StartAsync(enable: false);
+        var conversation = await SandboxConversationAsync(c, "Hola, quiero información");
+
+        var mark = await c.Owner.PutAsJsonAsync($"/api/conversations/{conversation.Id}/automated-sender", new { automated = true });
+        Assert.Equal(HttpStatusCode.NoContent, mark.StatusCode);
+        Assert.Equal(AssistantState.Off, (await StateAsync(conversation.Id))!.State);
+
+        var detail = (await c.Owner.GetFromJsonAsync<Conversia.Application.DTOs.Conversations.ConversationDetailResponse>($"/api/conversations/{conversation.Id}"))!;
+        Assert.True(detail.IsAutomatedSender);
+        Assert.Equal("marked_by_user", detail.AutomatedSenderReason);
+
+        var inbox = (await c.Owner.GetFromJsonAsync<InboxResponse>("/api/inbox"))!;
+        var item = Assert.Single(inbox.Items, x => x.Id == conversation.Id);
+        Assert.True(item.IsAutomatedSender);
+        Assert.Equal("marked_by_user", item.AutomatedSenderReason);
+
+        var dismiss = await c.Owner.PutAsJsonAsync($"/api/conversations/{conversation.Id}/automated-sender", new { automated = false });
+        Assert.Equal(HttpStatusCode.NoContent, dismiss.StatusCode);
+        var afterDismiss = (await c.Owner.GetFromJsonAsync<Conversia.Application.DTOs.Conversations.ConversationDetailResponse>($"/api/conversations/{conversation.Id}"))!;
+        Assert.False(afterDismiss.IsAutomatedSender);
+
+        Assert.Equal(HttpStatusCode.NotFound, (await other.Owner.PutAsJsonAsync($"/api/conversations/{conversation.Id}/automated-sender", new { automated = true })).StatusCode);
+
+        using var viewer = await c.Fixture.Tenant.AddMemberAsync("auto-sender-viewer", Permission.ConversationsView);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _host.ClientOf(viewer).PutAsJsonAsync($"/api/conversations/{conversation.Id}/automated-sender", new { automated = true })).StatusCode);
+    }
 }

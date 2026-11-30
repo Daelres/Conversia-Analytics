@@ -61,6 +61,10 @@ else if (!Redirected)
                 {
                     <li><Chip Tone="ChipTone.Warning" IconName="zap" data-testid="sandbox-chip">Sandbox</Chip></li>
                 }
+                @if (_conversation.IsAutomatedSender)
+                {
+                    <li><Chip Tone="ChipTone.Warning" IconName="zap" title="@ConversationFormat.AutomatedSenderReason(_conversation.AutomatedSenderReason)" data-testid="automated-sender-chip">Remitente automático</Chip></li>
+                }
                 <li><Chip IconName="@(_conversation.Status == "Open" ? "message" : "check")" data-testid="status-chip" data-status="@_conversation.Status">@ConversationLabels.Status(_conversation.Status)</Chip></li>
                 <li><Chip IconName="building" data-testid="branch-chip">@(_conversation.BranchName ?? MetricsFormat.NoData)</Chip></li>
                 <li><Chip IconName="user" data-testid="advisor-chip">@(_conversation.AdvisorName ?? "Sin asignar")</Chip></li>
@@ -195,6 +199,23 @@ else if (!Redirected)
                                 </div>
                             </EditForm>
                         </div>
+                        <form method="post" action="@($"/conversaciones/{Id}/remitente-automatico")" class="form" data-testid="automated-sender-form">
+                            <AntiforgeryToken />
+                            <input type="hidden" name="automated" value="@(_conversation?.IsAutomatedSender == true ? "false" : "true")" />
+                            <div class="form-actions">
+                                @if (CanManage)
+                                {
+                                    if (_conversation?.IsAutomatedSender == true)
+                                    {
+                                        <button type="submit" class="btn btn--secondary" data-testid="automated-sender-dismiss"><Icon Name="check" />No es un bot</button>
+                                    }
+                                    else
+                                    {
+                                        <button type="submit" class="btn btn--secondary" data-testid="automated-sender-mark"><Icon Name="zap" />Marcar como remitente automático</button>
+                                    }
+                                }
+                            </div>
+                        </form>
                         <Card Title="Asignar asesor" Subtitle="Asesores activos de esta sucursal." IconName="user">
                             <EditForm Model="Assign" FormName="assign-advisor" OnValidSubmit="AssignAsync" OnInvalidSubmit="LoadAsync" method="post" class="form" data-testid="assign-form">
                                 <DataAnnotationsValidator />

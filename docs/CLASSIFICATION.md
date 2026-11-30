@@ -398,6 +398,7 @@ phase 1 (short transaction) claims a PENDING conversation of the company (FOR UP
                real client and a NON-sandbox conversation, unless
                AllowRealClientNonSandbox=true ............................ skipped, no call (Information line with ids)
             3. tenant admission (AiUsageMeter: switch, cap, quota, ceiling) . not admitted: skipped (the rules stand)
+               contact is an automated sender ............................ skipped, no call (`automated_sender`)
             4. Pseudonymizer -> ConversationPreprocessor -> LlmPromptBuilder
                no customer line left ..................................... skipped, no call
                snapshot hash == Conversation.LastLlmSnapshotHash .......... nothing changed: no call, stored reading kept

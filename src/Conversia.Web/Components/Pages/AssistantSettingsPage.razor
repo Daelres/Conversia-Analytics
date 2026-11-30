@@ -147,6 +147,10 @@ else if (!Redirected)
                         <span>Palabras que pasan la conversación a una persona (una por línea; un patrón empieza con «re:»)</span>
                         <InputTextArea @bind-Value="Form.Keywords" rows="5" data-testid="assistant-keywords" />
                     </label>
+                    <label class="field">
+                        <span>Frases de remitentes automáticos (una por línea; un patrón empieza con «re:»)</span>
+                        <InputTextArea @bind-Value="Form.AutomatedSenderPhrases" rows="5" data-testid="assistant-automated-sender-phrases" />
+                    </label>
                     <label class="field"><span>Notas de tono (opcional, sin enlaces)</span><InputTextArea @bind-Value="Form.ToneNotes" rows="3" data-testid="assistant-tone" /></label>
                     @if (_canManage)
                     {
@@ -207,6 +211,8 @@ else if (!Redirected)
 
         public string? Keywords { get; set; }
 
+        public string? AutomatedSenderPhrases { get; set; }
+
         public string? ToneNotes { get; set; }
     }
 
@@ -260,6 +266,7 @@ else if (!Redirected)
                 DisclosureText = _settings.DisclosureText,
                 HandoffLine = _settings.HandoffLine,
                 Keywords = string.Join('\n', _settings.HandoffKeywords),
+                AutomatedSenderPhrases = string.Join('\n', _settings.AutomatedSenderPhrases),
                 ToneNotes = _settings.ToneNotes,
             };
         }
@@ -315,6 +322,7 @@ else if (!Redirected)
             DisclosureText = Form.DisclosureText,
             HandoffLine = Form.HandoffLine,
             HandoffKeywords = (Form.Keywords ?? string.Empty).Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).ToList(),
+            AutomatedSenderPhrases = (Form.AutomatedSenderPhrases ?? string.Empty).Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).ToList(),
             ToneNotes = Form.ToneNotes,
             Language = "es-CO",
         }), keepForm: true);

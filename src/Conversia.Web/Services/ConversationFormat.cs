@@ -42,4 +42,14 @@ public static class ConversationFormat
         => confidence is { } value ? $"{Math.Round(value * 100, 0, MidpointRounding.AwayFromZero).ToString("0", System.Globalization.CultureInfo.InvariantCulture)} %" : MetricsFormat.NoData;
 
     public static string MessageType(string? type) => MessageTypeLabels.For(type);
+
+    public static string AutomatedSenderReason(string? reason) => reason switch
+    {
+        "auto_reply_phrase" => "Respuesta automática detectada",
+        "company_phrase" => "Frase definida por la empresa",
+        "fast_replies" => "Responde en segundos",
+        "repeated_text" => "Texto repetido",
+        "marked_by_user" => "Marcado por un asesor",
+        _ => "Remitente automático",
+    };
 }

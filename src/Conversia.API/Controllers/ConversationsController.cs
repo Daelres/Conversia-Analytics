@@ -60,6 +60,15 @@ public class ConversationsController : ControllerBase
     public async Task<ActionResult<OpportunityResponse>> SetOutcome(Guid id, SetOpportunityOutcomeRequest request, CancellationToken cancellationToken)
         => Ok(await _conversations.SetOutcomeAsync(id, request, User.GetUserId(), cancellationToken));
 
+    /// <summary>Marks or dismisses the conversation's contact as an automated sender.</summary>
+    [HttpPut("{id:guid}/automated-sender")]
+    [Authorize(Policy = nameof(Permission.ConversationsManage))]
+    public async Task<IActionResult> SetAutomatedSender(Guid id, SetAutomatedSenderRequest request, CancellationToken cancellationToken)
+    {
+        await _conversations.SetAutomatedSenderAsync(id, request.Automated, cancellationToken);
+        return NoContent();
+    }
+
     /// <summary>
     /// A person sends a plain-text WhatsApp message to the customer of the conversation, through the conversation's channel and its
     /// provider credentials. 201 with the stored Outbound message once the provider accepted it; every refusal has its own code (docs/MESSAGING.md).

@@ -187,7 +187,12 @@ public sealed class LlmAnalysisRunner(
         scope.ServiceProvider.GetRequiredService<ITenantContext>().SetTenant(conversation.TenantId);
         var snapshot = await ConversationClassificationRunner.ReadSnapshotAsync(db, conversation, includeKnownValues: true, budget.Token);
         var opportunity = await db.Opportunities.AsNoTracking().SingleAsync(o => o.ConversationId == conversation.Id, budget.Token);
-        var context = new ClassificationContext(conversation.TenantId, conversation.Id, conversation.IsSandbox, conversation.LastLlmSnapshotHash);
+        var contactIsAutomatedSender = await db.Contacts.AsNoTracking()
+            .Where(c => c.Id == conversation.ContactId)
+            .Select(c => c.AutomatedSender == AutomatedSenderVerdict.Detected || c.AutomatedSender == AutomatedSenderVerdict.Confirmed)
+            .FirstAsync(budget.Token);
+        var context = new ClassificationContext(
+            conversation.TenantId, conversation.Id, conversation.IsSandbox, conversation.LastLlmSnapshotHash, contactIsAutomatedSender);
 
         // Batch only for a nightly company, and only while no batch failed for this very request, nor was found stale in this window (the
         // fallback: one synchronous read).
@@ -933,6 +938,7 @@ public sealed class LlmAnalysisRunner(
         // Read against the snapshot as it is now: if it still hashes the same, the prompt that was sent is rebuilt exactly (same lines shown).
         Conversation? live;
         ConversationSnapshot? snapshot = null;
+        var contactIsAutomatedSender = false;
         await using (var scope = scopeFactory.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
@@ -941,11 +947,15 @@ public sealed class LlmAnalysisRunner(
             if (live is not null)
             {
                 snapshot = await ConversationClassificationRunner.ReadSnapshotAsync(db, live, includeKnownValues: true, cancellationToken);
+                contactIsAutomatedSender = await db.Contacts.AsNoTracking()
+                    .Where(c => c.Id == live.ContactId)
+                    .Select(c => c.AutomatedSender == AutomatedSenderVerdict.Detected || c.AutomatedSender == AutomatedSenderVerdict.Confirmed)
+                    .FirstAsync(cancellationToken);
             }
         }
 
         // The live conversation decides the sandbox flag of the usage (never a stale copy).
-        var context = new ClassificationContext(request.TenantId, request.ConversationId, live?.IsSandbox ?? request.IsSandbox, null);
+        var context = new ClassificationContext(request.TenantId, request.ConversationId, live?.IsSandbox ?? request.IsSandbox, null, contactIsAutomatedSender);
         var started = Stopwatch.GetTimestamp();
         var prepared = snapshot is null ? null : decide.Prepare(snapshot);
         if (prepared is null || !string.Equals(prepared.SnapshotHash, request.SnapshotHash, StringComparison.Ordinal))

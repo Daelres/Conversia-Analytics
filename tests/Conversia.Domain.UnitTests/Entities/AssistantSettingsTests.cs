@@ -188,4 +188,19 @@ public class AssistantSettingsTests
     [InlineData("Devolución", "devolucion")]
     public void Normalize_lowers_strips_accents_and_collapses_spaces(string text, string expected)
         => Assert.Equal(expected, AssistantSettings.Normalize(text));
+
+    [Fact]
+    public void AutomatedSenderPhrases_default_empty_and_reuse_keyword_validation()
+    {
+        var s = AssistantSettings.Create(Guid.NewGuid());
+        Assert.Empty(s.AutomatedSenderPhrases);
+
+        s.Update(Values() with { AutomatedSenderPhrases = [" Mensaje Automático ", "mensaje automatico", "re:\\bbot\\b", "  "] });
+        Assert.Equal(["mensaje automatico", "re:\\bbot\\b"], s.AutomatedSenderPhrases);
+
+        Assert.Throws<DomainException>(() => s.Update(Values() with { AutomatedSenderPhrases = ["re:(unclosed"] }));
+        Assert.Throws<DomainException>(() => s.Update(Values() with { AutomatedSenderPhrases = ["re:"] }));
+        Assert.Throws<DomainException>(() => s.Update(Values() with { AutomatedSenderPhrases = [new string('a', 121)] }));
+        Assert.Throws<DomainException>(() => s.Update(Values() with { AutomatedSenderPhrases = Enumerable.Range(0, 51).Select(i => $"p{i}").ToList() }));
+    }
 }
