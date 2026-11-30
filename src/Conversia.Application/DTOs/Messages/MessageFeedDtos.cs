@@ -7,12 +7,16 @@ namespace Conversia.Application.DTOs.Messages;
 /// <summary>
 /// Query string of <c>GET /api/messages/recent</c>: the newest messages of the company, newest first (by <c>sentAt</c>, then id).
 /// <c>Since</c> keeps the messages sent at or after an instant; <c>AfterId</c> (the newest message the caller has seen) keeps only the
-/// ones that come after it in the same order, which is how a page polls for what is new.
+/// ones that come after it in the same order, which is how a page polls for what is new. The answer's <c>totalCount</c> is counted up to
+/// <see cref="MaxCountedMessages"/>: a company with more matching messages gets exactly that number, and the pages beyond it come back empty.
 /// </summary>
 public class RecentMessagesQuery
 {
     public const int MaxPageSize = 100;
     public const int DefaultPageSize = 50;
+
+    /// <summary>The most messages a page counts for its total, so no page counts every message of the company (200 pages of 50).</summary>
+    public const int MaxCountedMessages = 10_000;
 
     [Display(Name = "Página")]
     [Range(1, int.MaxValue, ErrorMessage = ValidationMessages.Range)]

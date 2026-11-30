@@ -19,8 +19,18 @@ public interface IMessageFeedService
     Task<PagedResponse<WebhookEventItem>> WebhookEventsAsync(WebhookEventsQuery query, CancellationToken cancellationToken = default);
 }
 
-/// <summary>The recent-messages filter, parsed: the direction is a real enum and the instant is UTC.</summary>
-public sealed record RecentMessagesFilter(int Page, int PageSize, Guid? ChannelId = null, MessageDirection? Direction = null, DateTime? SinceUtc = null, Guid? AfterId = null);
+/// <summary>
+/// The recent-messages filter, parsed: the direction is a real enum and the instant is UTC. The total is counted up to
+/// <paramref name="CountLimit"/> messages, never further (<see cref="DTOs.Messages.RecentMessagesQuery.MaxCountedMessages"/>).
+/// </summary>
+public sealed record RecentMessagesFilter(
+    int Page,
+    int PageSize,
+    Guid? ChannelId = null,
+    MessageDirection? Direction = null,
+    DateTime? SinceUtc = null,
+    Guid? AfterId = null,
+    int CountLimit = DTOs.Messages.RecentMessagesQuery.MaxCountedMessages);
 
 public sealed record WebhookEventsFilter(int Page, int PageSize, Guid? ChannelId = null, WebhookEventStatus? Status = null);
 

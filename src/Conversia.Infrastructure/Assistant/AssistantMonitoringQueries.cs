@@ -10,9 +10,32 @@ public sealed class AssistantMonitoringQueries(ApplicationDbContext db) : IAssis
 {
     private const int CommandTimeoutSeconds = 10;
 
-    public async Task<IReadOnlyList<AssistantCountRow>> CountsAsync(Guid? tenantId, DateOnly fromDay, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<AssistantCountRow>> CountsAsync(Guid? tenantId, DateOnly fromDay, CancellationToken cancellationToken = default)
+        => WithShortTimeoutAsync(() => ReadCountsAsync(tenantId, fromDay, cancellationToken));
+
+    public Task<(int Waiting, int Generating, int PendingReview)> BacklogAsync(Guid? tenantId, DateTime now, CancellationToken cancellationToken = default)
+        => WithShortTimeoutAsync(() => ReadBacklogAsync(tenantId, now, cancellationToken));
+
+    public Task<(int CompaniesEnabled, bool CompanyEnabled, int Lines)> AdoptionAsync(Guid? tenantId, CancellationToken cancellationToken = default)
+        => WithShortTimeoutAsync(() => ReadAdoptionAsync(tenantId, cancellationToken));
+
+    // The scope's context is shared with the rest of the request: its own timeout is put back afterwards (as PlatformMonitoringQueries does).
+    private async Task<T> WithShortTimeoutAsync<T>(Func<Task<T>> read)
     {
+        var previous = db.Database.GetCommandTimeout();
         db.Database.SetCommandTimeout(CommandTimeoutSeconds);
+        try
+        {
+            return await read();
+        }
+        finally
+        {
+            db.Database.SetCommandTimeout(previous);
+        }
+    }
+
+    private async Task<IReadOnlyList<AssistantCountRow>> ReadCountsAsync(Guid? tenantId, DateOnly fromDay, CancellationToken cancellationToken)
+    {
         var rows = await db.AssistantActivityCounts.IgnoreQueryFilters().AsNoTracking()
             .Where(c => c.Day >= fromDay && (tenantId == null || c.TenantId == tenantId))
             .GroupBy(c => c.Metric)
@@ -21,9 +44,8 @@ public sealed class AssistantMonitoringQueries(ApplicationDbContext db) : IAssis
         return [.. rows.OrderBy(r => r.Metric, StringComparer.Ordinal).Select(r => new AssistantCountRow(r.Metric, r.Real, r.Sandbox))];
     }
 
-    public async Task<(int Waiting, int Generating, int PendingReview)> BacklogAsync(Guid? tenantId, DateTime now, CancellationToken cancellationToken = default)
+    private async Task<(int Waiting, int Generating, int PendingReview)> ReadBacklogAsync(Guid? tenantId, DateTime now, CancellationToken cancellationToken)
     {
-        db.Database.SetCommandTimeout(CommandTimeoutSeconds);
         var counts = await db.ConversationAssistants.IgnoreQueryFilters().AsNoTracking()
             .Where(a => tenantId == null || a.TenantId == tenantId)
             .GroupBy(_ => 1)
@@ -37,9 +59,8 @@ public sealed class AssistantMonitoringQueries(ApplicationDbContext db) : IAssis
         return counts is null ? (0, 0, 0) : (counts.Waiting, counts.Generating, counts.PendingReview);
     }
 
-    public async Task<(int CompaniesEnabled, bool CompanyEnabled, int Lines)> AdoptionAsync(Guid? tenantId, CancellationToken cancellationToken = default)
+    private async Task<(int CompaniesEnabled, bool CompanyEnabled, int Lines)> ReadAdoptionAsync(Guid? tenantId, CancellationToken cancellationToken)
     {
-        db.Database.SetCommandTimeout(CommandTimeoutSeconds);
         var enabled = db.AssistantSettings.IgnoreQueryFilters().AsNoTracking().Where(s => s.Enabled);
         if (tenantId is null)
         {
