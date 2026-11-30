@@ -41,8 +41,11 @@ log line, event `4301 ReportTrail` (ids, action, counts; never an address or num
 `ReportSchedule` (pure, tested over thousands of random instants): the job runs every `Reports:Job:IntervalSeconds` (60) and, for every active
 definition of an **Active** company, takes the latest occurrence whose send instant passed. It is generated only when it is not older than
 `Reports:CatchUpHours` (24: after a long outage a stale period is skipped, not sent late) and not earlier than the definition's creation (a new
-definition never sends a past period at once). **Idempotency:** a unique index `(DefinitionId, PeriodFrom)`; a second instance gets a unique
-violation and drops its copy. The key is `(DefinitionId, Frequency, PeriodFrom)`: changing a definition from weekly to daily never makes a day look
+definition never sends a past period at once). Each run reads which due periods already have a report in **one query** for all the definitions
+(not one per definition). **Idempotency:** before writing, an instance takes a PostgreSQL transaction-level advisory lock on
+`(definition, frequency, period)` (`pg_try_advisory_xact_lock`) and checks again that the report does not exist; when another instance holds
+the lock it skips that period, so the model is paid once. The unique index `(DefinitionId, PeriodFrom)` stays the last guard: a second instance
+that still writes it gets a unique violation and drops its copy. The key is `(DefinitionId, Frequency, PeriodFrom)`: changing a definition from weekly to daily never makes a day look
 already reported. A period missed by a longer outage is **skipped**, with a warning (event `4307 ReportPeriodSkipped`, once per period and instance).
 
 ## The data pack
@@ -122,14 +125,21 @@ cascade); deleted with the company's data (`TenantDataDeletionPlan`) and with it
 `ReportDeliveries`: one row per report, person and channel (unique: never sent twice), with status (`Pending`, `Sent`, `Failed`, `Skipped`),
 attempts, next attempt and a stable code. The job claims due rows with `FOR UPDATE SKIP LOCKED` and a 10-minute lease; before sending, the
 instance renews the lease with a fresh clock **only if the delivery still carries its claim** (same attempt number): when the lease expired and
-another instance claimed it again, the first one stops. Backoff and `SentAt` use the clock at the moment of the send.
+another instance claimed it again, the first one stops. Backoff and `SentAt` use the clock at the moment of the send. Each delivery of a claimed
+batch is attempted on its own: an error in one is logged (event `4306 ReportDeliveryFailed`) and the rest of the batch goes on.
+
+- **Outcome not stored**: when the message left but saving its outcome fails (a transient database error), the save is retried twice with a
+  fresh scope; if it still fails, an outcome that may have reached someone (sent, or failed with an unknown outcome) is kept in the instance's
+  memory and, when that instance claims the delivery again after its lease, it is recorded instead of sent again. Logged as
+  `4306 ReportDeliveryFailed`.
 
 - **Held, not failed**: a company that is not Active (pending, paused, suspended, cancelled) sends nothing; its deliveries wait (an hour at a time,
   the attempt is not spent) and fail with `company_inactive` once the report is older than `Reports:CatchUpHours`. The same for
   `email_not_configured`: configuring email within that window sends them.
 - **The person's current choice**: a WhatsApp delivery is sent only if the recipient still has WhatsApp chosen (`channel_removed`) and a verified
   number; an email only if not unsubscribed.
-- **Duplicates that remain**: an instance that dies after the server accepted the message and before recording it; and an SMTP connection lost
+- **Duplicates that remain**: an instance that dies (or restarts) after the server accepted the message and before recording it, or a delivery
+  whose outcome could not be stored that another instance claims after the lease; and an SMTP connection lost
   while the message was being handed over (`smtp_unknown_outcome`, **not retried**, like a WhatsApp timeout). Every attempt of a delivery
   carries the same Message-Id (`report-delivery-<id>@<sender domain>`), so a mail program can recognise a repeat.
 

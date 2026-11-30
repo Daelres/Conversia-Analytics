@@ -41,13 +41,21 @@ public class BillingApiTests
         _anonymous = factory.CreateClient();
     }
 
-    private sealed record BillingHost(WebApplicationFactory<Program> Host, FakeWompi Wompi);
+    private sealed record BillingHost(WebApplicationFactory<Program> Host, FakeWompi Wompi, SaveFaults? Faults);
 
     private (WebApplicationFactory<Program> Host, FakeWompi Wompi) Host()
     {
-        var created = _factory.GetOrAddHost("billing-wompi", () =>
+        var created = BillingHostOf(withFaults: false);
+        return (created.Host, created.Wompi);
+    }
+
+    // With faults, the host's saves can be made to fail like a transient database error.
+    private BillingHost BillingHostOf(bool withFaults)
+    {
+        return _factory.GetOrAddHost(withFaults ? "billing-wompi-faults" : "billing-wompi", () =>
         {
             var wompi = new FakeWompi();
+            var faults = withFaults ? new SaveFaults() : null;
             var host = _factory.WithWebHostBuilder(builder =>
             {
                 builder.UseSetting("Billing:Wompi:Environment", "Sandbox");
@@ -57,11 +65,16 @@ public class BillingApiTests
                 builder.UseSetting("Billing:Wompi:IntegritySecret", "test_integrity_integration000");
                 builder.UseSetting("Billing:Events:RateLimitPerMinute", "100000");
                 builder.ConfigureServices(services =>
-                    services.AddHttpClient<IPaymentGateway, WompiGateway>().ConfigurePrimaryHttpMessageHandler(() => wompi));
+                {
+                    services.AddHttpClient<IPaymentGateway, WompiGateway>().ConfigurePrimaryHttpMessageHandler(() => wompi);
+                    if (faults is not null)
+                    {
+                        services.ConfigureDbContext<ApplicationDbContext>(o => o.AddInterceptors(faults));
+                    }
+                });
             });
-            return new BillingHost(host, wompi);
+            return new BillingHost(host, wompi, faults);
         });
-        return (created.Host, created.Wompi);
     }
 
     private static HttpClient Client(WebApplicationFactory<Program> host, string token)
@@ -71,9 +84,10 @@ public class BillingApiTests
         return client;
     }
 
-    private async Task<(TestTenant Tenant, HttpClient Owner, HttpClient Admin, FakeWompi Wompi, WebApplicationFactory<Program> Host, Guid PlanId)> SubscribedAsync(long pricePesos = 90_000, int lines = 2)
+    private async Task<(TestTenant Tenant, HttpClient Owner, HttpClient Admin, FakeWompi Wompi, WebApplicationFactory<Program> Host, Guid PlanId)> SubscribedAsync(
+        long pricePesos = 90_000, int lines = 2, BillingHost? on = null, bool runJob = true)
     {
-        var (host, wompi) = Host();
+        var (host, wompi) = on is null ? Host() : (on.Host, on.Wompi);
         var tenant = await StartTenantAsync(_factory, _anonymous, "billing");
         using (var scope = _factory.Services.CreateScope())
         {
@@ -89,7 +103,11 @@ public class BillingApiTests
         var planId = (await ReadBodyAsync<PlanResponse>(plan)).Id;
         var started = await admin.PostAsJsonAsync($"/api/admin/tenants/{tenant.TenantId}/billing/start", new { planId, trialDays = 0 });
         Assert.Equal(HttpStatusCode.OK, started.StatusCode);
-        await RunJobAsync(host);
+        if (runJob)
+        {
+            await RunJobAsync(host);
+        }
+
         return (tenant, Client(host, tenant.Owner.Token), admin, wompi, host, planId);
     }
 
@@ -604,6 +622,57 @@ public class BillingApiTests
         Assert.Equal([2, 4], settings.RetryDays);
         Assert.Equal(0, settings.CancelAfterSuspendedDays);
         Assert.Null(BillingServiceCollectionExtensions.GetValidatedWompiOptions(new ConfigurationBuilder().Build()));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_database_error_on_one_event_does_not_skip_the_due_subscriptions_of_the_run(bool failClaim)
+    {
+        var faulty = BillingHostOf(withFaults: true);
+        var (tenant, owner, _, _, host, _) = await SubscribedAsync(on: faulty, runJob: false);
+        var stored = BillingEvent.Receive(System.Security.Cryptography.SHA256.HashData(Guid.NewGuid().ToByteArray()), "nequi_token.updated", null, null, DateTime.UtcNow.AddMinutes(-1));
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            db.BillingEvents.Add(stored);
+            await db.SaveChangesAsync();
+        }
+
+        // Either claiming the event or storing its outcome hits a transient database error.
+        faulty.Faults!.FailWhen(entries => entries.Any(e => e.Entity is BillingEvent ev && ev.Id == stored.Id
+            && e.State == EntityState.Modified && (failClaim ? ev.Status == BillingEventStatus.Pending : ev.Status != BillingEventStatus.Pending)));
+        try
+        {
+            await RunJobAsync(host);
+        }
+        finally
+        {
+            faulty.Faults.Clear();
+        }
+
+        Assert.True(faulty.Faults.Thrown >= 1);
+        var account = await ReadBodyAsync<BillingAccountResponse>(await owner.GetAsync("/api/billing"));
+        Assert.NotNull(account.OpenCharge); // the due subscription still got its period and charge
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var again = await scope.ServiceProvider.GetRequiredService<ApplicationDbContext>().BillingEvents.AsNoTracking().SingleAsync(e => e.Id == stored.Id);
+            Assert.Equal(BillingEventStatus.Pending, again.Status); // left to the next run (after its lease when it was claimed)
+        }
+
+        // Another run with the database back charges nothing twice.
+        await RunJobAsync(host);
+        account = await ReadBodyAsync<BillingAccountResponse>(await owner.GetAsync("/api/billing"));
+        Assert.Single(account.Charges);
+        tenant.Dispose();
+    }
+
+    [Fact]
+    public async Task A_cancelled_run_still_stops_at_once()
+    {
+        var (host, _) = Host();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => host.Services.GetRequiredService<BillingJobRunner>().RunOnceAsync(new CancellationToken(canceled: true)));
     }
 
     private static StringContent Json(string body) => new(body, Encoding.UTF8, "application/json");

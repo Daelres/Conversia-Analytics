@@ -50,8 +50,8 @@ public sealed class BillingJobSignal
 /// <summary>
 /// One run of the billing job (docs/BILLING.md, "The billing job"): the stored gateway events first (each claimed with
 /// <c>FOR UPDATE SKIP LOCKED</c>, its transaction re-read from the gateway and applied), then every subscription whose <c>NextRunAt</c> passed
-/// (each in a scope of its own, through <see cref="BillingEngine.RunAsync"/>, which skips a subscription another instance holds). Safe with
-/// several instances; a failure of one company never stops the others.
+/// (each in a scope of its own, through <see cref="BillingEngine.RunAsync"/>, which skips a subscription another instance holds), then the orphan
+/// suspensions. Safe with several instances; a failure of one company, one event or one step never stops the others.
 /// </summary>
 public sealed class BillingJobRunner
 {
@@ -74,11 +74,27 @@ public sealed class BillingJobRunner
 
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
+    /// <summary>
+    /// The three steps run independently: a failure of one (a transient database error, say) is logged and never skips the others in this run.
+    /// Cancellation still stops the run at once.
+    /// </summary>
     public async Task RunOnceAsync(CancellationToken cancellationToken = default)
     {
-        await ProcessEventsAsync(cancellationToken);
-        await ProcessDueAsync(cancellationToken);
-        await HealOrphanSuspensionsAsync(cancellationToken);
+        await RunStepAsync("events", ProcessEventsAsync, cancellationToken);
+        await RunStepAsync("due subscriptions", ProcessDueAsync, cancellationToken);
+        await RunStepAsync("orphan suspensions", HealOrphanSuspensionsAsync, cancellationToken);
+    }
+
+    private async Task RunStepAsync(string step, Func<CancellationToken, Task> run, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await run(cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogError("The billing job step {Step} failed: {Error}.", step, WebhookErrors.Describe(ex));
+        }
     }
 
     /// <summary>Companies left suspended for billing whose subscription is cancelled: nothing is owed, so they are lifted (docs/BILLING.md).</summary>
@@ -173,8 +189,9 @@ public sealed class BillingJobRunner
             _logger.LogWarning("Billing event {EventId} could not be processed: {Error}.", claimed.Id, error);
         }
 
-        await using (var scope = _scopes.CreateAsyncScope())
+        try
         {
+            await using var scope = _scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             var stored = await db.BillingEvents.FirstAsync(e => e.Id == claimed.Id, cancellationToken);
             if (outcome is { } done)
@@ -187,6 +204,12 @@ public sealed class BillingJobRunner
             }
 
             await db.SaveChangesAsync(cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            // The event stays claimed until its lease runs out, then it is processed again: applying a transaction is idempotent (the gateway's
+            // transaction is re-read and applied to the attempt it belongs to). The next events go on.
+            _logger.LogWarning("The outcome of billing event {EventId} could not be stored: {Error}; it is retried after its lease.", claimed.Id, WebhookErrors.Describe(ex));
         }
 
         return true;
