@@ -267,8 +267,21 @@ public partial class ConversationAssistant : BaseEntity
         StopTimer();
     }
 
-    /// <summary>The claim is given up without a decision (the answer was stale): the timer stays armed and is claimed again at once.</summary>
-    public void ReleaseClaim() => ClaimedUntil = null;
+    /// <summary>
+    /// The holder whose claim ended at <paramref name="heldUntil"/> gives it up without a decision (a newer customer message made its
+    /// answer stale): the timer stays armed and is claimed again at once. A holder whose lease ran out and was claimed by another instance
+    /// meanwhile no longer owns the claim (<see cref="ClaimedUntil"/> moved with the new claim), so nothing changes. Returns whether released.
+    /// </summary>
+    public bool ReleaseClaim(DateTime heldUntil)
+    {
+        if (State != AssistantState.Waiting || ClaimedUntil is not { } held || held != heldUntil)
+        {
+            return false;
+        }
+
+        ClaimedUntil = null;
+        return true;
+    }
 
     /// <summary>The generator could not understand the customer.</summary>
     public void RecordMisunderstanding() => MisunderstandingCount++;

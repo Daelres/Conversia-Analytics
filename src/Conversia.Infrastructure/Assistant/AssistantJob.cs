@@ -45,8 +45,9 @@ public sealed class AssistantRunner(
     private TimeSpan Lease => TimeSpan.FromSeconds(options.LeaseSeconds);
 
     /// <summary>
-    /// Claims and answers every timer due at <paramref name="utcNow"/>, up to <see cref="AssistantOptions.MaxParallel"/> at once. Each timer reads
-    /// the clock again (as an offset from <paramref name="utcNow"/>, so a test's chosen time still holds). Returns how many were handled.
+    /// Claims and answers every timer due at <paramref name="utcNow"/>, in rounds of at most <see cref="AssistantOptions.MaxParallel"/> timers
+    /// answered at once: every claimed timer starts at once, so none waits behind the others while its lease runs out. Each timer reads the
+    /// clock again (as an offset from <paramref name="utcNow"/>, so a test's chosen time still holds). Returns how many were handled.
     /// </summary>
     public async Task<int> RunOnceAsync(DateTime utcNow, CancellationToken cancellationToken = default)
     {
@@ -73,7 +74,7 @@ public sealed class AssistantRunner(
                     Interlocked.Increment(ref handled);
                 });
 
-            if (claimed.Count < options.BatchSize)
+            if (claimed.Count < RoundSize)
             {
                 break;
             }
@@ -83,9 +84,17 @@ public sealed class AssistantRunner(
     }
 
     /// <param name="Generation">The generation the claim produced: a later claim (lease lost) or any event moves it, and this holder stops.</param>
-    public sealed record ClaimedTimer(Guid Id, Guid TenantId, Guid ConversationId, int Generation);
+    /// <param name="ClaimedUntil">The end of this claim's lease: the claim is still this holder's only while the row keeps this value (a later
+    /// claim by another instance moves it), so a stale holder never releases someone else's claim.</param>
+    public sealed record ClaimedTimer(Guid Id, Guid TenantId, Guid ConversationId, int Generation, DateTime ClaimedUntil);
 
-    /// <summary>The due timers, oldest first, leased to this instance. A timer another instance holds is skipped, never waited for.</summary>
+    // A round claims no more than it answers at once (a claim never queues behind the others while its lease runs out).
+    private int RoundSize => Math.Min(options.BatchSize, options.MaxParallel);
+
+    /// <summary>
+    /// The due timers, oldest first, leased to this instance: at most <see cref="AssistantOptions.BatchSize"/> and
+    /// <see cref="AssistantOptions.MaxParallel"/>. A timer another instance holds is skipped, never waited for.
+    /// </summary>
     public async Task<IReadOnlyList<ClaimedTimer>> ClaimAsync(DateTime utcNow, CancellationToken cancellationToken = default)
     {
         await using var scope = scopes.CreateAsyncScope();
@@ -96,7 +105,7 @@ public sealed class AssistantRunner(
             .FromSql($"""
                 SELECT * FROM "ConversationAssistants"
                 WHERE "State" = 'Waiting' AND "DueAt" <= {now} AND ("ClaimedUntil" IS NULL OR "ClaimedUntil" <= {now})
-                ORDER BY "DueAt" LIMIT {options.BatchSize} FOR UPDATE SKIP LOCKED
+                ORDER BY "DueAt" LIMIT {RoundSize} FOR UPDATE SKIP LOCKED
                 """)
             .IgnoreQueryFilters()
             .ToListAsync(cancellationToken);
@@ -107,7 +116,7 @@ public sealed class AssistantRunner(
 
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        return [.. due.Select(t => new ClaimedTimer(t.Id, t.TenantId, t.ConversationId, t.Generation))];
+        return [.. due.Select(t => new ClaimedTimer(t.Id, t.TenantId, t.ConversationId, t.Generation, t.ClaimedUntil!.Value))];
     }
 
     private enum PlanKind
@@ -136,10 +145,9 @@ public sealed class AssistantRunner(
                 var state = await repository.FindStateForUpdateAsync(timer.ConversationId, CancellationToken.None);
                 if (state is null || !state.IsCurrent(timer.Generation))
                 {
-                    if (state is { State: AssistantState.Waiting })
-                    {
-                        state.ReleaseClaim(); // a newer customer message: claimed again at once, with it
-                    }
+                    // A newer customer message: claimed again at once, with it. Only while the claim is still this holder's: after its
+                    // lease ran out another instance may hold the timer, and that claim is theirs.
+                    state?.ReleaseClaim(timer.ClaimedUntil);
 
                     return;
                 }
@@ -247,13 +255,9 @@ public sealed class AssistantRunner(
             return new Plan(PlanKind.Send, Text: settings.HandoffLine, HandoffReason: decision.Reason, Knowledge: knowledge);
         }
 
-        // Hourly ceilings of assistant messages: the company's and the conversation's (a silent handoff: a person looks at it).
-        var hourAgo = now.AddHours(-1);
-        var tenantMessages = await db.Messages.AsNoTracking()
-            .CountAsync(m => m.Sender == MessageSender.AiAssistant && m.SentAt >= hourAgo);
-        var conversationMessages = await db.Messages.AsNoTracking()
-            .CountAsync(m => m.ConversationId == conversation.Id && m.Sender == MessageSender.AiAssistant && m.SentAt >= hourAgo);
-        if (tenantMessages >= options.TenantMessagesPerHour || conversationMessages >= options.ConversationMessagesPerHour)
+        // Hourly ceilings of assistant messages: the company's and the conversation's (a silent handoff: a person looks at it). Checked
+        // here so nothing is paid for, and again before sending (other timers of the company may have replied meanwhile).
+        if (await HourlyCeilingReachedAsync(db, conversation, now))
         {
             await HandOffAsync(repository, conversation, state, AssistantHandoffReasons.RateLimited, now);
             return new Plan(PlanKind.Done);
@@ -420,11 +424,7 @@ public sealed class AssistantRunner(
                 var state = await repository.FindStateForUpdateAsync(timer.ConversationId, CancellationToken.None);
                 if (state is null || !state.IsCurrent(timer.Generation))
                 {
-                    if (state is { State: AssistantState.Waiting })
-                    {
-                        state.ReleaseClaim();
-                    }
-
+                    state?.ReleaseClaim(timer.ClaimedUntil); // never another instance's claim
                     await CountAsync(repository, conversation, AssistantMetrics.Superseded, now);
                     return;
                 }
@@ -488,6 +488,14 @@ public sealed class AssistantRunner(
                     return;
                 }
 
+                // A reply (not a handoff line): the hourly ceilings again, under the company's lock this phase holds, so the replies of
+                // timers prepared in parallel (here or in another instance) never go past them.
+                if (plan.HandoffReason is null && await HourlyCeilingReachedAsync(db, conversation, now))
+                {
+                    await HandOffAsync(repository, conversation, state, AssistantHandoffReasons.RateLimited, now);
+                    return;
+                }
+
                 state.BeginSend(now, AssistantSignals.TextHash(plan.Text));
                 go = true;
             }, CancellationToken.None);
@@ -509,11 +517,7 @@ public sealed class AssistantRunner(
                 if (state is null || !state.IsCurrent(timer.Generation))
                 {
                     // A person or the customer wrote during the provider call: the message stands, the state stays theirs.
-                    if (state is { State: AssistantState.Waiting })
-                    {
-                        state.ReleaseClaim();
-                    }
-
+                    state?.ReleaseClaim(timer.ClaimedUntil); // never another instance's claim
                     await CountAsync(repository, conversation, AssistantMetrics.Superseded, now);
                     return;
                 }
@@ -566,6 +570,21 @@ public sealed class AssistantRunner(
                 }
             }, CancellationToken.None));
         }
+    }
+
+    /// <summary>
+    /// The company's or the conversation's hourly ceiling of assistant messages is reached: the messages recorded in the last hour plus the
+    /// sends of the company already started and not yet recorded (committed under the company's lock in phase 3a, before the provider call).
+    /// </summary>
+    private async Task<bool> HourlyCeilingReachedAsync(ApplicationDbContext db, Conversation conversation, DateTime now)
+    {
+        var hourAgo = now.AddHours(-1);
+        var pending = await db.ConversationAssistants.AsNoTracking().CountAsync(a => a.SendingStartedAt != null);
+        var tenantMessages = await db.Messages.AsNoTracking()
+            .CountAsync(m => m.Sender == MessageSender.AiAssistant && m.SentAt >= hourAgo);
+        var conversationMessages = await db.Messages.AsNoTracking()
+            .CountAsync(m => m.ConversationId == conversation.Id && m.Sender == MessageSender.AiAssistant && m.SentAt >= hourAgo);
+        return tenantMessages + pending >= options.TenantMessagesPerHour || conversationMessages >= options.ConversationMessagesPerHour;
     }
 
     private async Task HandOffAsync(IAssistantRepository repository, Conversation conversation, ConversationAssistant state, string reason, DateTime now)
