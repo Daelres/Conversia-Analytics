@@ -587,7 +587,7 @@ Right after coexistence onboarding Meta can share **up to 180 days of the app's 
 - **Size:** a history delivery may hold thousands of messages. When it is received, a history the channel imports is **split into stored
   deliveries of at most 500 messages** (`WebhookPayloadRewriter`), each processed in its own short transaction (a 5,000-message chunk is ten
   deliveries; a re-delivery of the same body makes the same ten, so nothing is stored twice). `Webhooks:Processing:MaxHistoryMessagesPerDelivery`
-  (5000) stays as a safety bound. A channel that imports its history has its own body limit, `Webhooks:HistoryImportMaxBodyBytes` (8 MiB by default, up to 16 MiB), while every other delivery keeps `Webhooks:MaxBodyBytes` (1 MiB): a chunk over the limit would be refused on every retry and never imported.
+  (5000) stays as a safety bound. A channel that imports its history has its own body limit, `Webhooks:HistoryImportMaxBodyBytes` (8 MiB by default, or `MaxBodyBytes` when that is larger; up to 16 MiB), while every other delivery keeps `Webhooks:MaxBodyBytes` (1 MiB): a chunk over the limit would be refused on every retry and never imported.
 - **Nothing of a history that is not imported is kept:** the raw delivery is reduced to its counts before it is stored (docs/WEBHOOKS.md,
   "What is kept of a raw delivery").
 - **Idempotency:** the same message id is stored once per channel, like any message.

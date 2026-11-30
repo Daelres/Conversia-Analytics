@@ -306,6 +306,20 @@ public class WebhookEndpointTests
     }
 
     [Fact]
+    public void TheShippedSettings_WithOnlyARaisedRegularLimit_StillStart_AndHistoryChunksGetAtLeastThatLimit()
+    {
+        // An existing deployment that raised only Webhooks:MaxBodyBytes (allowed up to 16 MiB) must keep starting after the upgrade.
+        var configuration = new ConfigurationBuilder()
+            .AddJsonFile(Path.Combine(AppContext.BaseDirectory, "appsettings.json"), optional: false)
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Webhooks:MaxBodyBytes"] = "16777216" })
+            .Build();
+
+        var options = WebhookOptionsValidator.GetValidatedEndpointOptions(configuration);
+
+        Assert.Equal((16_777_216, 16_777_216), (options.MaxBodyBytesFor(historyImportEnabled: false), options.MaxBodyBytesFor(historyImportEnabled: true)));
+    }
+
+    [Fact]
     public void ByDefault_RegularDeliveriesKeep1MiB_AndHistoryChunksGet8MiB()
     {
         var options = WebhookOptionsValidator.GetValidatedEndpointOptions(new ConfigurationBuilder().Build());
