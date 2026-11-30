@@ -5,7 +5,8 @@ namespace Conversia.Application.Interfaces;
 /// True only for a delivery written by the internal sandbox's simulated customer (docs/SANDBOX.md): what it creates is sandbox data.
 /// <see cref="IWebhookIngestionService.AuthenticateAsync"/> never returns it, so nothing that arrives through the webhook can be one.
 /// </param>
-public sealed record WebhookChannelAccess(Guid ChannelId, Guid TenantId, bool IsSandbox = false);
+/// <param name="HistoryImportEnabled">The channel imports its shared history: its deliveries may be larger (docs/WEBHOOKS.md, "History import").</param>
+public sealed record WebhookChannelAccess(Guid ChannelId, Guid TenantId, bool IsSandbox = false, bool HistoryImportEnabled = false);
 
 public enum WebhookStoreResult
 {

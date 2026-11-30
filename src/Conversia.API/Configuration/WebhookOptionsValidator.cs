@@ -3,14 +3,26 @@ using Conversia.Infrastructure.Configuration;
 namespace Conversia.API.Configuration;
 
 /// <summary>The validated <c>Webhooks</c> section of the endpoint.</summary>
-public sealed record WebhookEndpointOptions(int MaxBodyBytes, int FailedAuthRateLimitPerMinute, int ChannelRateLimitPerMinute)
+/// <param name="HistoryImportMaxBodyBytes">
+/// The body limit of a channel that imports its shared history (docs/WEBHOOKS.md, "History import"): a history chunk of thousands of messages
+/// is far over <paramref name="MaxBodyBytes"/>, and a refused one would be refused on every retry. At least <paramref name="MaxBodyBytes"/>.
+/// </param>
+public sealed record WebhookEndpointOptions(int MaxBodyBytes, int FailedAuthRateLimitPerMinute, int ChannelRateLimitPerMinute, int HistoryImportMaxBodyBytes)
 {
     public const string SectionName = "Webhooks";
     public const string MaxBodyBytesKey = SectionName + ":MaxBodyBytes";
     public const string FailedAuthRateLimitPerMinuteKey = SectionName + ":FailedAuthRateLimitPerMinute";
     public const string ChannelRateLimitPerMinuteKey = SectionName + ":ChannelRateLimitPerMinute";
+    public const string HistoryImportMaxBodyBytesKey = SectionName + ":HistoryImportMaxBodyBytes";
 
-    public static WebhookEndpointOptions Default { get; } = new(MaxBodyBytes: 1_048_576, FailedAuthRateLimitPerMinute: 60, ChannelRateLimitPerMinute: 6000);
+    /// <summary>The highest either body limit may be configured to.</summary>
+    public const int MaxConfigurableBodyBytes = 16 * 1024 * 1024;
+
+    public static WebhookEndpointOptions Default { get; } = new(
+        MaxBodyBytes: 1_048_576, FailedAuthRateLimitPerMinute: 60, ChannelRateLimitPerMinute: 6000, HistoryImportMaxBodyBytes: 8 * 1_048_576);
+
+    /// <summary>The body limit of a delivery to a channel, by whether it imports its history.</summary>
+    public int MaxBodyBytesFor(bool historyImportEnabled) => historyImportEnabled ? HistoryImportMaxBodyBytes : MaxBodyBytes;
 }
 
 /// <summary>Fails fast at startup (<see cref="InvalidOperationException"/> naming the key) on an invalid <c>Webhooks</c> section.</summary>
@@ -19,10 +31,16 @@ public static class WebhookOptionsValidator
     public static WebhookEndpointOptions GetValidatedEndpointOptions(IConfiguration configuration)
     {
         var defaults = WebhookEndpointOptions.Default;
+        var maxBody = ReadInt(configuration, WebhookEndpointOptions.MaxBodyBytesKey, defaults.MaxBodyBytes, 1024, WebhookEndpointOptions.MaxConfigurableBodyBytes);
+        // Never below the regular limit: an importing channel must accept at least what any other channel accepts.
+        var historyBody = ReadInt(
+            configuration, WebhookEndpointOptions.HistoryImportMaxBodyBytesKey, Math.Max(defaults.HistoryImportMaxBodyBytes, maxBody), maxBody,
+            WebhookEndpointOptions.MaxConfigurableBodyBytes);
         return new WebhookEndpointOptions(
-            MaxBodyBytes: ReadInt(configuration, WebhookEndpointOptions.MaxBodyBytesKey, defaults.MaxBodyBytes, 1024, 16 * 1024 * 1024),
+            MaxBodyBytes: maxBody,
             FailedAuthRateLimitPerMinute: ReadInt(configuration, WebhookEndpointOptions.FailedAuthRateLimitPerMinuteKey, defaults.FailedAuthRateLimitPerMinute, 1, int.MaxValue),
-            ChannelRateLimitPerMinute: ReadInt(configuration, WebhookEndpointOptions.ChannelRateLimitPerMinuteKey, defaults.ChannelRateLimitPerMinute, 1, int.MaxValue));
+            ChannelRateLimitPerMinute: ReadInt(configuration, WebhookEndpointOptions.ChannelRateLimitPerMinuteKey, defaults.ChannelRateLimitPerMinute, 1, int.MaxValue),
+            HistoryImportMaxBodyBytes: historyBody);
     }
 
     public static WebhookProcessingOptions GetValidatedProcessingOptions(IConfiguration configuration)

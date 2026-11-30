@@ -34,19 +34,26 @@ public class WebhooksController : ControllerBase
     public async Task<IActionResult> Receive360Dialog(string channelKey, CancellationToken cancellationToken)
     {
         var clientIp = ClientPartition.Of(HttpContext);
+        var presented = PresentedSecrets();
 
-        // An address that already failed too often is refused before anything else is spent on it.
-        if (_rateLimiter.RetryAfterIfBlocked(clientIp) is { } blockedFor)
+        // An address that already failed too often is refused at once when it presents no secret at all: that request can never
+        // authenticate. One that presents a secret is still authenticated (one lookup): the provider sends every customer's webhooks from
+        // a few shared addresses, so a channel with a wrong secret must never block the deliveries of the others.
+        if (presented.Count == 0 && _rateLimiter.RetryAfterIfBlocked(clientIp) is { } blockedFor)
         {
             return TooManyRequests(blockedFor);
         }
 
         // Authenticate before reading the body: a caller without the secret never gets us to read (or store) anything. An unknown
-        // key, an inactive channel and a wrong secret are the same answer.
-        var channel = await AuthenticateAsync(channelKey, cancellationToken);
+        // key, an inactive channel and a wrong secret are the same answer, 429 instead of 401 once the address used its budget of failures.
+        var channel = await AuthenticateAsync(channelKey, presented, cancellationToken);
         if (channel is null)
         {
-            _rateLimiter.RegisterFailedAuthentication(clientIp);
+            if (_rateLimiter.RegisterFailedAuthentication(clientIp) is { } overBudgetFor)
+            {
+                return TooManyRequests(overBudgetFor);
+            }
+
             return Problem(
                 statusCode: StatusCodes.Status401Unauthorized,
                 title: ProblemTexts.WebhookUnauthorizedTitle,
@@ -58,7 +65,8 @@ public class WebhooksController : ControllerBase
             return TooManyRequests(overLimitFor);
         }
 
-        var body = await ReadBodyAsync(cancellationToken);
+        // The limit depends on the channel, known only now: a channel that imports its history may receive chunks larger than any delivery.
+        var body = await ReadBodyAsync(_options.MaxBodyBytesFor(channel.HistoryImportEnabled), cancellationToken);
         if (body is null)
         {
             return Problem(
@@ -81,7 +89,7 @@ public class WebhooksController : ControllerBase
     // Two ways to present the same channel secret. X-Webhook-Secret is tried first; only when it does not authenticate (absent or wrong) is
     // the Basic password tried. Either one failing alone is a failed authentication, and a request counts once whatever it presented. Nothing
     // is ever read from the URL or the query string.
-    private async Task<WebhookChannelAccess?> AuthenticateAsync(string channelKey, CancellationToken cancellationToken)
+    private List<string> PresentedSecrets()
     {
         var presented = new List<string>(2);
         var headerSecret = Request.Headers[WebhookRoutes.SecretHeader].ToString();
@@ -95,6 +103,11 @@ public class WebhooksController : ControllerBase
             presented.Add(basicSecret);
         }
 
+        return presented;
+    }
+
+    private async Task<WebhookChannelAccess?> AuthenticateAsync(string channelKey, List<string> presented, CancellationToken cancellationToken)
+    {
         // Nothing usable presented: still one lookup, so a bare request costs what a wrong secret costs.
         if (presented.Count == 0)
         {
@@ -122,9 +135,8 @@ public class WebhooksController : ControllerBase
     }
 
     // The whole body, or null when it is over the limit. Reading stops at the limit, so an oversized (or endless) body costs no more than that.
-    private async Task<byte[]?> ReadBodyAsync(CancellationToken cancellationToken)
+    private async Task<byte[]?> ReadBodyAsync(int limit, CancellationToken cancellationToken)
     {
-        var limit = _options.MaxBodyBytes;
         if (Request.ContentLength > limit)
         {
             return null;

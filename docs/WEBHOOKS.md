@@ -27,12 +27,12 @@ worker's job, so a parsing bug can never lose a message.
 | | |
 |---|---|
 | Authentication | None (no JWT). The channel is identified by `{channelKey}` and authenticated by its secret, sent in the header `X-Webhook-Secret` **or** as the password of `Authorization: Basic` (see [Authentication](#authentication)). Never in the URL. |
-| Body | One JSON object, at most `Webhooks:MaxBodyBytes` (default 1 MiB). Any content type. |
+| Body | One JSON object, at most `Webhooks:MaxBodyBytes` (default 1 MiB), or `Webhooks:HistoryImportMaxBodyBytes` (default 8 MiB; from `MaxBodyBytes` up to 16 MiB, checked at startup) for a channel that imports its history, so a large history chunk is not refused on every retry. The limit is chosen after authentication, before the body is read. Any content type. |
 | `200` | Stored as a new pending event, **or** an event with the same body hash already existed for the channel (nothing stored). 360dialog must always see `200` for a delivery we have, otherwise it retries. Empty body. |
 | `400` | The body is empty, not a single JSON object, or JSON that PostgreSQL `jsonb` cannot hold (a `\u0000` escape, an unpaired surrogate). `application/problem+json`. |
 | `401` | Unknown key, malformed key, inactive channel, **channel of a company that does not receive (pending, suspended by the team, cancelled or deleted)**, missing secret, wrong secret or a malformed `Authorization` header. **One identical answer** for all of them, so nothing tells an attacker which part failed. The body is not read. |
 | `413` | Body over the limit (checked on `Content-Length` and, for chunked bodies, while reading). |
-| `429` | The client IP failed to authenticate more than `Webhooks:FailedAuthRateLimitPerMinute` times (default 60) in a minute (it is then refused before being authenticated), or the channel received more than `Webhooks:ChannelRateLimitPerMinute` deliveries (default 6000). Has `Retry-After`. See [Rate limits](#rate-limits-and-proxies). |
+| `429` | The client IP failed to authenticate more than `Webhooks:FailedAuthRateLimitPerMinute` times (default 60) in a minute (its requests that fail to authenticate then get `429` instead of `401`, and those without any secret are refused before the lookup; a request that authenticates is never refused by this budget), or the channel received more than `Webhooks:ChannelRateLimitPerMinute` deliveries (default 6000). Has `Retry-After`. See [Rate limits](#rate-limits-and-proxies). |
 
 The channel (key and secret) is created with `POST /api/channels` (permission
 `OrganizationManage`). The `201` answer holds the relative `webhookPath` and the
@@ -46,9 +46,12 @@ stored hash using `CryptographicOperations.FixedTimeEquals`.
 Two limits, both fixed one-minute windows without queueing, kept in memory per instance (idle partitions are evicted
 by the limiter, so memory stays bounded):
 
-- **Unauthenticated junk, per client IP**: only *failed* authentications count (60 per minute by default: more than that, even with the right secret,
-  answers `429` for up to a minute, which a person testing with wrong secrets can trigger on purpose). An address over its budget gets `429` before it
-  is authenticated, so guessing keys and secrets is throttled and a legitimate provider never spends this budget.
+- **Unauthenticated junk, per client IP**: only *failed* authentications count (60 per minute by default). Once an address is over its budget, for
+  up to a minute its requests that fail to authenticate answer `429` (with `Retry-After`) instead of `401`, and a request that presents no secret at
+  all is refused with `429` before any lookup. A request that presents the right secret is **still authenticated and accepted**: 360dialog sends
+  every customer's webhooks from a few shared addresses, so one channel with a wrong secret (a misconfigured company, a person testing) must never
+  block the correctly authenticated deliveries of the other companies. A wrong secret costs one indexed lookup and the constant-time comparison,
+  never the body.
 - **Authenticated deliveries, per channel**: generous, counted after the secret matched. One misbehaving channel cannot starve the others,
   and tenants behind the same proxy IP do not compete.
 
@@ -264,6 +267,11 @@ Checked on 2026-11-17 against Meta's references (links in docs/MESSAGING.md, "Ve
 - `smb_app_state_sync` changes become `{"redacted": "smb_app_state_sync", "count": n}`: no name and no number of the phone's address book is
   ever kept, not even raw;
 - `history` changes of a channel that does not import its history become `{"redacted": "history", "messages": n}`;
+- a delivery that carries **only delivery receipts** (every change's value holds a non-empty `statuses[]` and nothing else but
+  `messaging_product` and `metadata`) becomes `{"redacted": "statuses", "statuses": [{}, ...]}`, one empty object per receipt: the count shown
+  as "delivery receipts" stays right, and no message id or recipient number is kept. Its event keeps the hash of the body **as received**,
+  so a retry of the same delivery is still a duplicate and two different receipt deliveries are still two events. A delivery that mixes
+  receipts with messages is kept as is;
 - a `history` change the channel imports, with more than 500 messages, is split into one stored delivery per 500 messages (each with the
   chunk's metadata and the thread's context), each processed in its own transaction.
 
@@ -338,7 +346,10 @@ default) polls the queue. `WebhookEventRunner` handles one event per call, in th
    processing, the commit) rolls the processing transaction back and records the attempt in a *fresh*
    transaction on a fresh context that does not depend on the tenant context or on the dead
    transaction: sanitized `LastError` and the exponential back-off, or `Failed` at the limit. If even
-   that cannot be written, the lease brings the event back later. The worker loop never faults: a
+   that cannot be written, the lease brings the event back later. The bookkeeping (failure, permanent
+   failure, deferral) is applied only while the event is still the claimed attempt (`Pending`, same
+   `Attempts`, row locked): a worker that outlived its lease never moves an event another worker
+   finished (or claimed again) toward `Failed`, nor gives back its attempt. The worker loop never faults: a
    failing cycle is logged (sanitized description, never the raw exception) and the next one waits
    2 s, 4 s, ... up to 60 s, back to normal after a cycle that works; shutdown never faults it.
 
@@ -466,7 +477,7 @@ description, no raw exception) and retried at the next one.
 
 ## Configuration
 
-See the README configuration table: `Webhooks:MaxBodyBytes`,
+See the README configuration table: `Webhooks:MaxBodyBytes`, `Webhooks:HistoryImportMaxBodyBytes`,
 `Webhooks:FailedAuthRateLimitPerMinute`, `Webhooks:ChannelRateLimitPerMinute`, `ForwardedHeaders:*`, `Webhooks:Processing:*`, `Webhooks:Retention:*`, `Webhooks:Health:*`, `Conversations:*` and
 `Dialog360:ApiKey` (bound, not used by the API: the key that sends messages is stored per channel, [`MESSAGING.md`](MESSAGING.md)). Invalid values stop the API at startup naming the key.
 

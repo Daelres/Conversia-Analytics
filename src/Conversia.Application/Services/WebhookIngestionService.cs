@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Conversia.Application.Exceptions;
 using Conversia.Application.Interfaces;
 using Conversia.Domain.Entities;
@@ -39,7 +40,7 @@ public class WebhookIngestionService : IWebhookIngestionService
 
         // The webhook has no JWT: the authenticated channel is what says whose data this request may touch.
         _tenantContext.SetTenant(channel.TenantId);
-        return new WebhookChannelAccess(channel.Id, channel.TenantId);
+        return new WebhookChannelAccess(channel.Id, channel.TenantId, HistoryImportEnabled: channel.HistoryImportEnabled);
     }
 
     public async Task<WebhookStoreResult> StoreAsync(WebhookChannelAccess channel, ReadOnlyMemory<byte> body, CancellationToken cancellationToken = default)
@@ -54,18 +55,25 @@ public class WebhookIngestionService : IWebhookIngestionService
         var text = Encoding.UTF8.GetString(body.Span);
         var importsHistory = text.Contains("\"history\"", StringComparison.Ordinal)
                              && (await _channels.GetByIdAsync(channel.ChannelId, cancellationToken))?.HistoryImportEnabled == true;
-        var parts = text.Contains("\"smb_app_state_sync\"", StringComparison.Ordinal) || text.Contains("\"history\"", StringComparison.Ordinal)
-            ? Ingestion.WebhookPayloadRewriter.Rewrite(text, importsHistory)
-            : [text];
+        // Delivery receipts alone are only counted (docs/WEBHOOKS.md), so only their count is kept, not the customer's number. Their event keeps
+        // the hash of the body as received: a retry is still a duplicate, and two different receipts with the same count are still two events.
+        var receiptsOnly = StatusOnlyReduction(text);
+        var parts = receiptsOnly is not null
+            ? [receiptsOnly]
+            : text.Contains("\"smb_app_state_sync\"", StringComparison.Ordinal) || text.Contains("\"history\"", StringComparison.Ordinal)
+                ? Ingestion.WebhookPayloadRewriter.Rewrite(text, importsHistory)
+                : [text];
 
         var stored = false;
         try
         {
             foreach (var part in parts)
             {
-                var bytes = ReferenceEquals(part, text) ? body.ToArray() : Encoding.UTF8.GetBytes(part);
+                var hash = ReferenceEquals(part, text) || ReferenceEquals(part, receiptsOnly)
+                    ? SHA256.HashData(body.Span)
+                    : SHA256.HashData(Encoding.UTF8.GetBytes(part));
                 var webhookEvent = WebhookEvent.Receive(
-                    channel.TenantId, channel.ChannelId, SHA256.HashData(bytes), part, _timeProvider.GetUtcNow().UtcDateTime, channel.IsSandbox);
+                    channel.TenantId, channel.ChannelId, hash, part, _timeProvider.GetUtcNow().UtcDateTime, channel.IsSandbox);
                 stored |= await _events.AddIfNewAsync(webhookEvent, cancellationToken);
             }
 
@@ -75,6 +83,70 @@ public class WebhookIngestionService : IWebhookIngestionService
         {
             return WebhookStoreResult.InvalidPayload;
         }
+    }
+
+    // The keys a value of delivery receipts may carry besides them; anything else (messages, contacts, echoes, ...) keeps the body untouched.
+    private static readonly HashSet<string> ReceiptValueKeys = ["statuses", "messaging_product", "metadata"];
+
+    /// <summary>
+    /// The reduced body of a delivery that carries nothing but receipts (every change's value has a non-empty <c>statuses</c> and no other
+    /// content), or null for any other delivery. The reduction keeps one empty object per receipt, so the parser counts them as before, and
+    /// nothing else: no message id, no recipient number, no pricing.
+    /// </summary>
+    private static string? StatusOnlyReduction(string text)
+    {
+        if (!text.Contains("\"statuses\"", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        JsonNode? root;
+        try
+        {
+            root = JsonNode.Parse(text, documentOptions: new JsonDocumentOptions { MaxDepth = 64 });
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+
+        if (root is not JsonObject envelope || envelope["entry"] is not JsonArray { Count: > 0 } entries)
+        {
+            return null;
+        }
+
+        var reducedEntries = new JsonArray();
+        foreach (var entry in entries)
+        {
+            if (entry is not JsonObject { } entryObject || entryObject["changes"] is not JsonArray { Count: > 0 } changes)
+            {
+                return null;
+            }
+
+            var reducedChanges = new JsonArray();
+            foreach (var change in changes)
+            {
+                if (change is not JsonObject { } changeObject || changeObject["value"] is not JsonObject value
+                    || value["statuses"] is not JsonArray { Count: > 0 } statuses || value.Any(p => !ReceiptValueKeys.Contains(p.Key)))
+                {
+                    return null;
+                }
+
+                reducedChanges.Add(new JsonObject
+                {
+                    ["field"] = changeObject["field"]?.DeepClone(),
+                    ["value"] = new JsonObject
+                    {
+                        ["redacted"] = "statuses",
+                        ["statuses"] = new JsonArray(statuses.Select(_ => (JsonNode)new JsonObject()).ToArray()),
+                    },
+                });
+            }
+
+            reducedEntries.Add(new JsonObject { ["changes"] = reducedChanges });
+        }
+
+        return new JsonObject { ["object"] = envelope["object"]?.DeepClone(), ["entry"] = reducedEntries }.ToJsonString();
     }
 
     // Validation only: the body is a well-formed JSON object whose strings PostgreSQL jsonb can store. Nothing is read out of it here.
