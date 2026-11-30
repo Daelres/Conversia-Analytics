@@ -196,7 +196,9 @@ public class ConversationDetailResponse : ConversationListItem
     /// <summary>When the AI last updated this conversation's fields (its scheduled analysis); null when it never did.</summary>
     public DateTime? AiAnalyzedAt { get; set; }
 
-    /// <summary>Oldest first, at most <see cref="MaxMessages"/>; <see cref="ConversationListItem.MessageCount"/> says how many exist.</summary>
+    /// <summary>
+    /// The newest <see cref="MaxMessages"/> at most, in time order (oldest of them first); <see cref="ConversationListItem.MessageCount"/> says how many exist.
+    /// </summary>
     public IReadOnlyList<MessageResponse> Messages { get; set; } = [];
 
     public const int MaxMessages = 2000;

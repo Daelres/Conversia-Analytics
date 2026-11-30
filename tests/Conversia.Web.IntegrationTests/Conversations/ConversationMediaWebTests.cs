@@ -123,6 +123,82 @@ public class ConversationMediaWebTests
         Assert.StartsWith("Bearer ", call.Header("Authorization"));
     }
 
+    /// <summary>A body that sends its first bytes and then never another one (nor ends), until it is cancelled.</summary>
+    private sealed class StallingStream(byte[] first) : Stream
+    {
+        private bool _sent;
+
+        public bool Cancelled { get; private set; }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (!_sent)
+            {
+                _sent = true;
+                first.CopyTo(buffer);
+                return first.Length;
+            }
+
+            try
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                Cancelled = true;
+                throw;
+            }
+
+            return 0;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task AFileWhoseBodyStalls_IsCutOff_AfterTheIdleLimit_InsteadOfHangingForever()
+    {
+        var document = Media("document", "stored", "application/pdf");
+        var stalled = new StallingStream(Pdf[..4]);
+        using var harness = ConversationsHarness.Create(configure: stub => stub.Messages = [document], settings: [("Api:TimeoutSeconds", "1")]);
+        harness.Stub.Overrides[$"GET /api/conversations/{Conversation}/messages/{document.Id}/media"] = _ =>
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(stalled) };
+            response.Content.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
+            response.Content.Headers.ContentLength = Pdf.Length;
+            return response;
+        };
+        using var session = await harness.SignInAsync();
+
+        var download = Task.Run(async () =>
+        {
+            try
+            {
+                await session.GetFileAsync(FileUrl(document.Id));
+            }
+            catch (Exception)
+            {
+                // A body cut short is an error for the browser too: what matters is that it ends.
+            }
+        });
+
+        var finished = await Task.WhenAny(download, Task.Delay(TimeSpan.FromSeconds(15)));
+        Assert.Same(download, finished);
+        Assert.True(stalled.Cancelled);
+    }
+
     [Fact]
     public async Task AFileTheApiDoesNotHave_IsA404()
     {

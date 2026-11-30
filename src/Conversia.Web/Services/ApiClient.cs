@@ -41,12 +41,20 @@ public sealed class ApiClient : IApiClient
     private readonly ILogger<ApiClient>? _logger;
     private readonly IWebErrorReporter? _errorReporter;
     private readonly ErrorCodeState? _errorCodes;
+    private readonly IHttpContextAccessor? _httpContextAccessor;
 
     /// <param name="options">
     /// The time limits of the calls. Without them (a client built by hand) the <see cref="HttpClient"/>'s own timeout is the only limit.
     /// </param>
-    public ApiClient(HttpClient httpClient, ILogger<ApiClient>? logger = null, IWebErrorReporter? errorReporter = null, ErrorCodeState? errorCodes = null, Microsoft.Extensions.Options.IOptions<ApiOptions>? options = null)
+    /// <param name="httpContextAccessor">
+    /// The page request being served, when there is one: a read made for it stops as soon as the browser goes away
+    /// (<see cref="HttpContext.RequestAborted"/>), so no page has to pass that token itself. Writes are never cut short that way (see <see cref="PageAborted"/>).
+    /// </param>
+    public ApiClient(
+        HttpClient httpClient, ILogger<ApiClient>? logger = null, IWebErrorReporter? errorReporter = null, ErrorCodeState? errorCodes = null,
+        Microsoft.Extensions.Options.IOptions<ApiOptions>? options = null, IHttpContextAccessor? httpContextAccessor = null)
     {
+        _httpContextAccessor = httpContextAccessor;
         _timeout = options is null ? null : TimeSpan.FromSeconds(options.Value.TimeoutSeconds);
         _sendTimeout = options is null ? null : TimeSpan.FromSeconds(options.Value.SendTimeoutSeconds);
         _http = httpClient;
@@ -507,9 +515,10 @@ public sealed class ApiClient : IApiClient
         HttpMethod method, string path, string? token, object? body, Func<T, bool>? isUsable, CancellationToken cancellationToken,
         IReadOnlySet<string>? expectedCodes = null, TimeSpan? timeout = null)
     {
-        // The caller's own cancellation still propagates; running out of time does not cancel the caller's token, so it is reported
-        // below like any other request that got no answer.
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        // The caller's own cancellation still propagates, and so does the page request's for a read; running out of time does not cancel
+        // either token, so it is reported below like any other request that got no answer.
+        var aborted = PageAborted(method);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, aborted);
         if ((timeout ?? _timeout) is { } allowed)
         {
             limit.CancelAfter(allowed);
@@ -531,7 +540,7 @@ public sealed class ApiClient : IApiClient
             using var response = await _http.SendAsync(request, limit.Token);
             return Carry(await ApiResponseReader.ReadAsync(response, JsonOptions, isUsable, limit.Token, expectedCodes), method, path);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || aborted.IsCancellationRequested)
         {
             throw;
         }
@@ -544,7 +553,8 @@ public sealed class ApiClient : IApiClient
     public async Task<InboxPage> GetInboxPageAsync(string token, Application.DTOs.Inbox.InboxQuery query, string? ifNoneMatch, CancellationToken cancellationToken = default)
     {
         var path = "api/inbox" + InboxQueryString.Build(query);
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var aborted = PageAborted(HttpMethod.Get);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, aborted);
         if (_timeout is { } allowed)
         {
             limit.CancelAfter(allowed);
@@ -569,7 +579,7 @@ public sealed class ApiClient : IApiClient
             var result = Carry(await ApiResponseReader.ReadAsync<Application.DTOs.Inbox.InboxResponse>(response, JsonOptions, r => r.Items is not null, limit.Token, null), HttpMethod.Get, path);
             return new InboxPage(result, etag, NotModified: false);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || aborted.IsCancellationRequested)
         {
             throw;
         }
@@ -578,6 +588,11 @@ public sealed class ApiClient : IApiClient
             return new InboxPage(Carry(ApiResult<Application.DTOs.Inbox.InboxResponse>.Unavailable(await ReportAsync(HttpMethod.Get, path, exception)), HttpMethod.Get, path), null, false);
         }
     }
+
+    // A read made while serving a page stops when the browser goes away: nobody is left to show its answer to. A write never does: a message
+    // the API is already sending must not be abandoned halfway (sent but not recorded) because the person closed the tab.
+    private CancellationToken PageAborted(HttpMethod method)
+        => method == HttpMethod.Get && _httpContextAccessor?.HttpContext is { } context ? context.RequestAborted : CancellationToken.None;
 
     // Hands the code of a failure to the request's state so the shared layout can show it, without any page knowing.
     private ApiResult<T> Carry<T>(ApiResult<T> result, HttpMethod method, string path)

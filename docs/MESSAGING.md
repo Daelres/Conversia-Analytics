@@ -340,22 +340,35 @@ the user), unassigned, branch. While the company is in sandbox mode it shows the
   (`Inbox:PollRateLimitPerMinute`, 60, sliding window); the Web's own polled endpoints (`/bandeja/lista`, `/conversaciones/{id}/version`,
   `/escribiendo`, `/leido`) have the same budget (the Web's `Inbox:PollRateLimitPerMinute`). A `429` makes the script back off.
 - `GET /api/conversations/{id}/version` is the conversation's fingerprint (message count, last change, status **and whether the window is
-  open**, which flips with the clock) with `ETag`/`304`.
+  open**, which flips with the clock) with `ETag`/`304`. The Web passes its `version` through **unchanged**: the conversation page reads it
+  (before the detail, so a change in between costs one extra refresh instead of being missed) and draws it as `data-version`, and
+  `/conversaciones/{id}/version` answers the same string. So any change the API records on the conversation (`UpdatedAt`: an advisor
+  assigned, the assistant taking over or handing off) refreshes an open page, not only a message, the status or the window.
+- **The conversation page shows the newest messages.** `GET /api/conversations/{id}` returns at most the newest 2,000
+  (`ConversationDetailResponse.MaxMessages`), in time order; a longer chat says "Se muestran los últimos N de M mensajes". Paging back to
+  older messages is not available yet.
 - **The Web polls.** `wwwroot/js/inbox.js` asks `/bandeja/lista` every `Inbox:PollIntervalSeconds` (5) with the last `ETag`; the Web
   passes it to the API, so an unchanged inbox is a `304` end to end and nothing is rendered. An open conversation asks
-  `/conversaciones/{id}/version`; when it changed (a message, the status, the window) the script refetches the page and replaces the chat
-  **and both composers**, keeping what was typed. Each element is bound once per page generation (an enhanced navigation never starts a
+  `/conversaciones/{id}/version`; when it changed the script refetches the page and replaces the chat. **A composer is replaced only while
+  nobody is using it**: one with the focus or with typed text is left as it is (focus, cursor and text intact) and the card is marked
+  `data-composer-stale`, so a later poll fetches the page again once that composer is free and replaces it then. Each element is bound once per page generation (an enhanced navigation never starts a
   second loop or listener), a navigation aborts the requests in flight, errors back off up to 60 seconds, a `401`/`403` stops the loop
-  with a "sign in again" note, and a hidden tab does not poll. Without JavaScript the pages are as drawn, with an "Actualizar" link.
+  with a "sign in again" note, and a hidden tab does not poll. Each timer leaves the script's list when it fires, so a tab open all day holds only the pending ones.
+  Without JavaScript the pages are as drawn, with an "Actualizar" link. On the server, every read the Web's API client makes while serving
+  a page stops when that browser request is aborted (`HttpContext.RequestAborted`, linked centrally in `ApiClient`); writes, such as a
+  send, always run to the end so a message is never left sent but unrecorded.
 - **Manual checklist of the script** (no JavaScript test runner in the repository; `InboxScriptContractTests` guards the contract):
   1. Open `/bandeja`, write from the customer's phone: the row moves within the poll interval; the network shows `304`s in between.
   2. Navigate to `/conversaciones` and back with the menu (enhanced navigation): one request per interval, not two.
   3. Hide the tab for a minute: no requests; show it again: polling resumes.
   4. Stop the API: requests back off (5, 10, 20, 40, 60 s); start it: the next answer resets the pace.
   5. Sign out in another tab: the list shows the "sign in again" note and stops.
-  6. In a conversation, type a draft and receive a message: the chat updates and the draft stays. Wait until the window closes: the
-     composer switches to the template picker without a reload.
-  7. With read receipts on, open a conversation awaiting a reply: one `POST /conversaciones/{id}/leido`; type: one `/escribiendo` per 20 s.
+  6. In a conversation, start typing and receive a message: the chat updates, the composer keeps focus, cursor and draft. Clear the
+     draft and click elsewhere: the composer is refreshed on the next poll. Wait until the window closes (with the composer empty and not
+     focused): the composer switches to the template picker without a reload. Assign another advisor in a second tab: the first one's
+     page refreshes.
+  7. With read receipts on, open a conversation awaiting a reply: one `POST /conversaciones/{id}/leido`; receive another message while
+     the tab is visible: one more `/leido`; type: one `/escribiendo` per 20 s.
 - **Later: Blazor interactive / SignalR.** The polling contract is the seam: a hub that pushes "conversation X changed" (raised where the
   timeline is applied) can replace the timer, and the same `/bandeja/lista` and version endpoints can be fetched on push instead of on a
   timer. Interactive render mode would need a circuit per advisor; the pilot's volume does not justify it yet (docs/decisiones.md).
@@ -379,7 +392,8 @@ profile (`GET /api/users/me`) carries `tenantReadReceipts`. In the Web: `/organi
   too). Sent once per new customer message (`Conversations.CustomerReadMarkedAt`). After a failure the conversation's read receipts wait
   5 minutes (`throttled`), so reopening the page does not retry each time. **The page render never sends it**: the conversation page
   draws `data-read-url` (only when the company has it on, the person may write and the customer wrote last) and its script posts
-  `/conversaciones/{id}/leido` once the page is visible; a prefetch, a reload or a page without JavaScript marks nothing.
+  `/conversaciones/{id}/leido` once the page is visible, and again after a poll refresh brings a new customer message (once the tab is
+  visible); a prefetch, a reload or a page without JavaScript marks nothing.
 - `POST /api/conversations/{id}/typing` (`ConversationsManage`): the typing indicator (it marks as read too; WhatsApp shows it up to 25
   seconds or until the reply). Only when a reply is plausible: open conversation, the customer wrote last, window open. At most once per
   conversation every 20 seconds (`TypingIndicatorThrottle`, per API instance; the page's script also waits 20 seconds between posts). The
@@ -470,6 +484,9 @@ the Web's own `/conversaciones/{id}/adjuntos/{messageId}` asks the API with the 
   `Content-Security-Policy: default-src 'none'; sandbox`; documents add `Content-Disposition: attachment` with a generic name
   (`documento.pdf`, never the customer's).
 - **Range requests** are honoured (audio and video seek; `206`): the Azure stream is seekable, the local one is in memory.
+- **Stalled bodies end.** The Web's pass-through waits for the API's headers up to the send timeout, then copies the body with an idle
+  limit of `Api:TimeoutSeconds` (10): when the API sends no bytes for that long, the download is cut off (the connection is aborted and a
+  warning logged) instead of holding the request open. A slow browser does not count against it.
 - In the conversation (`ChatMedia.razor`): images inline as bounded thumbnails (`loading="lazy"`, open in a new tab), audio and video
   players with `preload="none"`, documents as a download link with type and size; a file that is not stored says why. No inline script, so
   the pages' CSP is unchanged.
