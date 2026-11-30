@@ -73,6 +73,8 @@ services:
       ErrorLogging__ReportKey: ${ERROR_REPORT_KEY:-}
       # Optional. The 360dialog API key (configuration Dialog360:ApiKey). The API does not use it (keys are stored per channel); this only passes the value through.
       Dialog360__ApiKey: ${D360_API_KEY:-}
+      # Optional. The same secret as the Web's Api__ClientAddressKey (at least 32 characters): the Web tells the API each browser's address, so login limits count browsers, not the Web container.
+      RateLimiting__WebClientAddressKey: ${WEB_CLIENT_ADDRESS_KEY:-}
       # Optional. Master key (base64 of 32 random bytes) that encrypts each channel's 360dialog API key. Unset: sending messages and
       # setting a channel's key answer 503. A malformed value stops the API. See docs/MESSAGING.md.
       Messaging__CredentialEncryptionKey: ${CREDENTIAL_ENCRYPTION_KEY:-}
@@ -136,6 +138,10 @@ services:
       ErrorReporting__ApiKey: ${ERROR_REPORT_KEY:-}
       # Optional. One line of plain text (up to 300 characters) shown on the pending/suspended page, for example "Escríbenos a soporte@empresa.co o al +57 300 000 0000".
       Support__ContactText: ${SUPPORT_CONTACT_TEXT:-}
+      # Optional. The same secret as the API's RateLimiting__WebClientAddressKey; unset, every sign-in through the Web shares one budget.
+      Api__ClientAddressKey: ${WEB_CLIENT_ADDRESS_KEY:-}
+      # Local plain-HTTP stack only: session cookies follow the request's scheme. Remove it wherever the Web is reached over the network behind TLS.
+      Auth__AllowInsecureCookies: "true"
     # Data Protection keys (the image sets DataProtection__KeysPath=/keys): they survive a restart or recreate, so sign-in
     # cookies and open forms stay valid. `down -v` deletes them with the database.
     volumes:
