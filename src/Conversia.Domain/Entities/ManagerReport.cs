@@ -358,6 +358,9 @@ public class ReportDelivery
 
     public int Attempts { get; private set; }
 
+    /// <summary>The attempt number whose send started and whose outcome is not stored yet.</summary>
+    public int? SendingAttempt { get; private set; }
+
     /// <summary>When a pending delivery may be attempted (again); also the lease of an attempt in flight.</summary>
     public DateTime? NextAttemptAt { get; private set; }
 
@@ -408,6 +411,7 @@ public class ReportDelivery
         Status = ReportDeliveryStatus.Sent;
         SentAt = UtcTime.Normalize(utcNow);
         NextAttemptAt = null;
+        SendingAttempt = null;
         ErrorCode = null;
         ProviderMessageId = providerMessageId is null ? null : TextRules.Truncate(providerMessageId, ProviderMessageIdMaxLength);
     }
@@ -415,6 +419,7 @@ public class ReportDelivery
     public void MarkRetry(string code, DateTime nextAttemptAt)
     {
         Status = ReportDeliveryStatus.Pending;
+        SendingAttempt = null;
         ErrorCode = TextRules.Truncate(code, ErrorCodeMaxLength);
         NextAttemptAt = UtcTime.Normalize(nextAttemptAt);
     }
@@ -429,6 +434,7 @@ public class ReportDelivery
     public void MarkFailed(string code)
     {
         Status = ReportDeliveryStatus.Failed;
+        SendingAttempt = null;
         ErrorCode = TextRules.Truncate(code, ErrorCodeMaxLength);
         NextAttemptAt = null;
     }

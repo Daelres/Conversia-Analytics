@@ -14,7 +14,8 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddRazorComponents();
 builder.Services.AddWebDataProtection(builder.Configuration);
-builder.Services.AddWebAuthentication();
+builder.Services.AddWebAuthentication(builder.Environment, builder.Configuration);
+builder.Services.AddTrustedProxyHeaders(builder.Configuration);
 builder.Services.AddApiClient();
 builder.Services.AddWebErrorReporting(builder.Configuration);
 builder.Services.AddScoped<ShellState>();
@@ -29,6 +30,9 @@ builder.Services.AddInboxPolling(builder.Configuration);
 builder.Services.AddReportUnsubscribeRateLimiting();
 
 var app = builder.Build();
+
+// First: behind the TLS proxy, everything after this sees the browser's scheme and address (only when proxies are configured).
+app.UseTrustedProxyHeaders();
 
 // The interface is Spanish and the culture is fixed: no Accept-Language, cookie or query string selects another one.
 app.UseRequestLocalization(new RequestLocalizationOptions

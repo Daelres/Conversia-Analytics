@@ -2220,6 +2220,9 @@ namespace Conversia.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("TenantId", "SentAt");
 
+                    b.HasIndex(new[] { "UpdatedAt", "TenantId" }, "IX_Messages_MediaFailed")
+                        .HasFilter("\"MediaStatus\" = 'Failed'");
+
                     b.HasIndex(new[] { "MediaNextAttemptAt" }, "IX_Messages_MediaPending")
                         .HasFilter("\"MediaStatus\" = 'Pending'");
 
@@ -2736,6 +2739,9 @@ namespace Conversia.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("ReportId")
                         .HasColumnType("uuid");
 
+                    b.Property<int?>("SendingAttempt")
+                        .HasColumnType("integer");
+
                     b.Property<DateTime?>("SentAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -3219,6 +3225,9 @@ namespace Conversia.Infrastructure.Persistence.Migrations
                         .HasFilter("\"Status\" = 'Pending'");
 
                     b.HasIndex("TenantId", "ReceivedAt");
+
+                    b.HasIndex("ChannelId", "TenantId", "ReceivedAt")
+                        .IsDescending(false, false, true);
 
                     b.ToTable("WebhookEvents", (string)null);
                 });

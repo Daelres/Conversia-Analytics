@@ -12,6 +12,15 @@ public class PermissionServiceRevokeTests
     private readonly Mock<IUserRepository> _userRepository = new();
     private readonly Mock<IUserPermissionRepository> _userPermissionRepository = new();
     private readonly Guid _callerTenantId = Guid.NewGuid();
+    private readonly Guid _callerId;
+
+    public PermissionServiceRevokeTests()
+    {
+        // The caller is the company's owner: these tests are about the target, the grant rules are in PermissionServiceGrantRulesTests.
+        var owner = User.Create(_callerTenantId, "owner@acme.test", "hash", isOwner: true);
+        _callerId = owner.Id;
+        _userRepository.Setup(r => r.GetByIdAsync(owner.Id, It.IsAny<CancellationToken>())).ReturnsAsync(owner);
+    }
 
     private PermissionService CreateSut() => new(_userRepository.Object, _userPermissionRepository.Object, Mock.Of<ITenantRepository>());
 
@@ -29,9 +38,9 @@ public class PermissionServiceRevokeTests
         var target = UserInTenant(_callerTenantId);
         _userRepository.Setup(r => r.GetByIdAsync(target.Id, It.IsAny<CancellationToken>())).ReturnsAsync(target);
         _userPermissionRepository.Setup(r => r.RemoveAsync(target.Id, permission, It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
+            .ReturnsAsync(true);
 
-        await CreateSut().RevokePermissionAsync(_callerTenantId, target.Id, permission);
+        await CreateSut().RevokePermissionAsync(_callerTenantId, _callerId, target.Id, permission);
 
         _userPermissionRepository.Verify(
             r => r.RemoveAsync(target.Id, permission, It.IsAny<CancellationToken>()), Times.Once);
@@ -45,10 +54,10 @@ public class PermissionServiceRevokeTests
         var target = UserInTenant(_callerTenantId);
         _userRepository.Setup(r => r.GetByIdAsync(target.Id, It.IsAny<CancellationToken>())).ReturnsAsync(target);
         _userPermissionRepository.Setup(r => r.RemoveAsync(target.Id, Permission.UsersManage, It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
+            .ReturnsAsync(false);
 
         var exception = await Record.ExceptionAsync(
-            () => CreateSut().RevokePermissionAsync(_callerTenantId, target.Id, Permission.UsersManage));
+            () => CreateSut().RevokePermissionAsync(_callerTenantId, _callerId, target.Id, Permission.UsersManage));
 
         Assert.Null(exception);
     }
@@ -60,7 +69,7 @@ public class PermissionServiceRevokeTests
         _userRepository.Setup(r => r.GetByIdAsync(missingUserId, It.IsAny<CancellationToken>())).ReturnsAsync((User?)null);
 
         await Assert.ThrowsAsync<UserNotFoundException>(
-            () => CreateSut().RevokePermissionAsync(_callerTenantId, missingUserId, Permission.UsersView));
+            () => CreateSut().RevokePermissionAsync(_callerTenantId, _callerId, missingUserId, Permission.UsersView));
 
         VerifyNothingRemoved();
     }
@@ -72,7 +81,7 @@ public class PermissionServiceRevokeTests
         _userRepository.Setup(r => r.GetByIdAsync(foreignUser.Id, It.IsAny<CancellationToken>())).ReturnsAsync(foreignUser);
 
         await Assert.ThrowsAsync<UserNotFoundException>(
-            () => CreateSut().RevokePermissionAsync(_callerTenantId, foreignUser.Id, Permission.UsersView));
+            () => CreateSut().RevokePermissionAsync(_callerTenantId, _callerId, foreignUser.Id, Permission.UsersView));
 
         VerifyNothingRemoved();
     }
@@ -88,9 +97,9 @@ public class PermissionServiceRevokeTests
         var sut = CreateSut();
 
         var missing = await Assert.ThrowsAsync<UserNotFoundException>(
-            () => sut.RevokePermissionAsync(_callerTenantId, missingUserId, Permission.UsersView));
+            () => sut.RevokePermissionAsync(_callerTenantId, _callerId, missingUserId, Permission.UsersView));
         var crossTenant = await Assert.ThrowsAsync<UserNotFoundException>(
-            () => sut.RevokePermissionAsync(_callerTenantId, foreignUser.Id, Permission.UsersView));
+            () => sut.RevokePermissionAsync(_callerTenantId, _callerId, foreignUser.Id, Permission.UsersView));
 
         Assert.Equal(missing.GetType(), crossTenant.GetType());
         Assert.Equal(missing.Message, crossTenant.Message);

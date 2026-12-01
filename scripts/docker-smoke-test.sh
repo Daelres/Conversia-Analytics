@@ -104,6 +104,7 @@ PY
 postgres_password="$(openssl rand -hex 16)"
 jwt_key="$(openssl rand -hex 32)"
 report_key="$(openssl rand -hex 24)"
+client_address_key="$(openssl rand -hex 24)"
 privacy_key="$(openssl rand -base64 32)"
 media_key="$(openssl rand -base64 32)"
 owner_password="Aa1-$(openssl rand -hex 12)"
@@ -119,6 +120,7 @@ POSTGRES_USER=$postgres_user
 POSTGRES_PASSWORD=$postgres_password
 JWT_SIGNING_KEY=$jwt_key
 ERROR_REPORT_KEY=$report_key
+WEB_CLIENT_ADDRESS_KEY=$client_address_key
 PRIVACY_HASH_KEY=$privacy_key
 API_PORT=$api_port
 WEB_PORT=$web_port
@@ -131,7 +133,7 @@ MEDIA_ENCRYPTION_KEY=$media_key
 MEDIA_LOCAL_ALLOW_OUTSIDE_DEVELOPMENT=true
 EOF
 # The values that must never appear in an image, a container definition or a log.
-printf '%s\n' "$postgres_password" "$jwt_key" "$report_key" "$privacy_key" "$owner_password" "$admin_password" "$media_key" >"$secrets"
+printf '%s\n' "$postgres_password" "$jwt_key" "$report_key" "$client_address_key" "$privacy_key" "$owner_password" "$admin_password" "$media_key" >"$secrets"
 
 # Everything is published on loopback only, so the throwaway stack is not reachable from the network.
 cat >"$override" <<'EOF'

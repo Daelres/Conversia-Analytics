@@ -60,12 +60,15 @@ timer. A row in `Waiting` with `DueAt` **is** the durable timer.
 `AssistantRunner` (Infrastructure), run every `Assistant:PollSeconds` (2) by `AssistantJobService`: a timer fires within about 5 seconds of
 its due time.
 
-1. **Claim** (`FOR UPDATE SKIP LOCKED` on `IX_ConversationAssistants_Due`, at most `BatchSize`): `ClaimedUntil = now + LeaseSeconds` (120).
-   **Every claim moves the generation and counts an attempt**: a holder whose lease expired is stale from then on and can never send (it is
-   checked again before the provider call and in the record step). Claimed timers are answered up to `MaxParallel` (8) at once, each reading the
-   clock again, so one slow generation never delays the other companies.
-2. **Prepare**, under the conversation lock: the row is still `Waiting` with the claimed generation (else the claim is released and, if a newer
-   customer message is waiting, claimed again at once). A **send already started** by an earlier attempt (`SendingStartedAt`: a crash or a
+1. **Claim** (`FOR UPDATE SKIP LOCKED` on `IX_ConversationAssistants_Due`, at most `BatchSize` and at most `MaxParallel`): `ClaimedUntil =
+   now + LeaseSeconds` (120). **Every claim moves the generation and counts an attempt**: a holder whose lease expired is stale from then on
+   and can never send (it is checked again before the provider call and in the record step). A run claims in rounds of at most `MaxParallel`
+   (8) timers, all answered at once, each reading the clock again: a claimed timer never queues behind others while its lease runs out, and
+   one slow generation never delays the other companies. The next round is claimed when the round ends, until fewer are due.
+2. **Prepare**, under the conversation lock: the row is still `Waiting` with the claimed generation (else, if a newer customer message made it
+   stale, the claim is released and claimed again at once with it). **A stale holder only releases its own claim**: the job remembers the
+   `ClaimedUntil` of its claim and releases only while the row still has it; when its lease ran out and another instance claimed the timer
+   (a new `ClaimedUntil`), that claim is left alone (the same in the send phase and the record step). A **send already started** by an earlier attempt (`SendingStartedAt`: a crash or a
    timeout during the provider call) is a silent handoff `send_unknown`, never a second send; more than `MaxAttempts` (3) claims is
    `timer_failed`; a timer firing more than `LateCapMinutes` (10) after its due time is `too_late`. Then the **re-checks** (`AssistantPolicy`), in this order: global switch, company
    blocked by the administrator, company `Active`, the company's AI switch (`Tenants.AiEnabled`), the company's assistant switch, the line
@@ -73,7 +76,7 @@ its due time.
    (closed: silent handoff `window_closed`, the assistant never sends a template), the active hours, the admission hook (quota, 5b; refused:
    handoff `quota_exhausted`; a customer who asked for a person gets the handoff line even outside the active hours). Then the **hourly
    ceilings** of assistant messages (`TenantMessagesPerHour` 300 for the company, `ConversationMessagesPerHour` 8 per conversation: silent
-   handoff `rate_limited`), an **injection anywhere in the context** the generator would read (the latest `ContextMessages` customer
+   handoff `rate_limited`; the company's count includes its sends already started and not yet recorded), an **injection anywhere in the context** the generator would read (the latest `ContextMessages` customer
    messages, not only the unanswered ones), the deterministic triggers ([Handoff](#handoff)), the honest answer to "am I talking to a bot?"
    ([Disclosure](#disclosure)), and the request: the latest `ContextMessages` (30) messages, **pseudonymized** (`Pseudonymizer`), the
    published knowledge version and the settings.
@@ -83,7 +86,9 @@ its due time.
    person**; a reply that fails becomes the handoff line.
 4. **Send**: a short locked re-check — same generation, and **every switch and fact read again** (global, company and line switches, the
    company's own switch, status, sandbox, window, hours, quota) — a person who answered while the generator ran makes the answer stale, and it is
-   **dropped** (`superseded`). Then `SendingStartedAt` and the SHA-256 of the text are **committed before the provider is called**. Then the send path (`IMessageSendingService.SendAsAssistantAsync`):
+   **dropped** (`superseded`). A reply (not a handoff line) checks the **hourly ceilings again**, under the company's lock this phase
+   holds: timers of the company prepared in parallel, in this or another instance, never go past them (silent handoff `rate_limited`, before
+   anything is sent). Then `SendingStartedAt` and the SHA-256 of the text are **committed before the provider is called**. Then the send path (`IMessageSendingService.SendAsAssistantAsync`):
    the same checks, window, provider call (outside any lock) and record as a manual send, recorded with **`Sender = AiAssistant`**, no user, no
    advisor; its record step updates the assistant's state under the same lock as the message. The provider call is bounded by
    `SendTimeoutSeconds` (30), the typing indicator by `TypingTimeoutSeconds` (5). A refusal is a handoff `send_failed` (`window_closed` for
@@ -265,8 +270,8 @@ answered and the conversations pending review: `/admin/asistente` and `/admin/em
 | `Assistant:TermsVersion` | `asistente-2026-11` | The terms an owner accepts; a new version makes owners accept again to switch it on |
 | `Assistant:JobEnabled` | `true` | Off in the test hosts |
 | `Assistant:PollSeconds` | 2 | 1 to 60 |
-| `Assistant:LeaseSeconds` | 120 | 30 to 3600 |
-| `Assistant:BatchSize` | 20 | 1 to 500 |
+| `Assistant:LeaseSeconds` | 120 | 30 to 3600; must exceed `TypingTimeoutSeconds` + `GenerationTimeoutSeconds` + `SendTimeoutSeconds` (startup fails otherwise) |
+| `Assistant:BatchSize` | 20 | 1 to 500; a round claims at most `MaxParallel` of them |
 | `Assistant:GenerationTimeoutSeconds` | 45 | 5 to 300 |
 | `Assistant:ContextMessages` | 30 | 5 to 100 |
 | `Assistant:LateCapMinutes` | 10 | 1 to 1440 |

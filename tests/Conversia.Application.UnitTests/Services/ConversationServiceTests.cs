@@ -29,7 +29,12 @@ public class ConversationServiceTests
     private Conversation StoredConversation()
     {
         var conversation = Conversation.Start(_tenant, Guid.NewGuid(), Guid.NewGuid(), _branch, Now, ConversationSource.Organic);
-        _conversations.Setup(r => r.GetForUpdateAsync(conversation.Id, It.IsAny<CancellationToken>())).ReturnsAsync(conversation);
+        // The assignment runs under the conversation row lock: the repository hands the locked conversation to the change.
+        var opportunity = Opportunity.Open(_tenant, conversation.Id);
+        _conversations
+            .Setup(r => r.ChangeOpportunityAsync(conversation.Id, It.IsAny<Action<Conversation, Opportunity>>(), It.IsAny<CancellationToken>()))
+            .Callback<Guid, Action<Conversation, Opportunity>, CancellationToken>((_, change, _) => change(conversation, opportunity))
+            .ReturnsAsync(opportunity);
         _queries.Setup(q => q.GetSummaryAsync(conversation.Id, It.IsAny<CancellationToken>())).ReturnsAsync(new ConversationListItem { Id = conversation.Id });
         return conversation;
     }
@@ -103,7 +108,8 @@ public class ConversationServiceTests
         await CreateSut().AssignAdvisorAsync(conversation.Id, new AssignAdvisorRequest { AdvisorId = advisor.Id });
 
         Assert.Equal(advisor.Id, conversation.AdvisorId);
-        _conversations.Verify(r => r.UpdateAsync(conversation, It.IsAny<CancellationToken>()), Times.Once);
+        _conversations.Verify(
+            r => r.ChangeOpportunityAsync(conversation.Id, It.IsAny<Action<Conversation, Opportunity>>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -116,8 +122,7 @@ public class ConversationServiceTests
             () => CreateSut().AssignAdvisorAsync(conversation.Id, new AssignAdvisorRequest { AdvisorId = advisor.Id }));
 
         Assert.Equal(ConversationService.AdvisorOtherBranchMessage, ex.Message);
-        Assert.Null(conversation.AdvisorId);
-        _conversations.Verify(r => r.UpdateAsync(It.IsAny<Conversation>(), It.IsAny<CancellationToken>()), Times.Never);
+        Assert.Null(conversation.AdvisorId); // the change threw inside the locked transaction, so the repository saves nothing
     }
 
     [Fact]
@@ -140,7 +145,8 @@ public class ConversationServiceTests
         await CreateSut().AssignAdvisorAsync(conversation.Id, new AssignAdvisorRequest { AdvisorId = null });
 
         Assert.Null(conversation.AdvisorId);
-        _conversations.Verify(r => r.UpdateAsync(conversation, It.IsAny<CancellationToken>()), Times.Once);
+        _conversations.Verify(
+            r => r.ChangeOpportunityAsync(conversation.Id, It.IsAny<Action<Conversation, Opportunity>>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -196,13 +202,36 @@ public class ConversationServiceTests
     public async Task Detail_SaysWhetherTheWindowIsOpenAsOfTheAnswer(int hoursSinceCustomer, bool open, bool closingSoon)
     {
         var id = Guid.NewGuid();
-        _queries.Setup(q => q.GetDetailAsync(id, It.IsAny<CancellationToken>()))
+        _queries.Setup(q => q.GetDetailAsync(id, null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ConversationDetailResponse { Id = id, LastInboundAt = Now.AddHours(hoursSinceCustomer) });
 
         var detail = await CreateSut().GetAsync(id);
 
         Assert.Equal((open, closingSoon), (detail.WindowOpen, detail.WindowClosingSoon));
         Assert.Equal(Now.AddHours(hoursSinceCustomer + 24), detail.WindowClosesAt);
+    }
+
+    [Fact]
+    public async Task AnOlderPage_PassesTheCursorToTheQuery_AndStampsTheWindow()
+    {
+        var id = Guid.NewGuid();
+        var before = Guid.NewGuid();
+        _queries.Setup(q => q.GetDetailAsync(id, before, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ConversationDetailResponse { Id = id, LastInboundAt = Now.AddHours(-1), HasOlderMessages = true });
+
+        var detail = await CreateSut().GetPageAsync(id, before);
+
+        Assert.True(detail.HasOlderMessages);
+        Assert.True(detail.WindowOpen);
+    }
+
+    [Fact]
+    public async Task AnOlderPage_FromAMessageThatIsNotOfTheConversation_IsNotFound()
+    {
+        var id = Guid.NewGuid();
+        _queries.Setup(q => q.GetDetailAsync(id, It.IsAny<Guid?>(), It.IsAny<CancellationToken>())).ReturnsAsync((ConversationDetailResponse?)null);
+
+        await Assert.ThrowsAsync<ConversationNotFoundException>(() => CreateSut().GetPageAsync(id, Guid.NewGuid()));
     }
 
     [Fact]

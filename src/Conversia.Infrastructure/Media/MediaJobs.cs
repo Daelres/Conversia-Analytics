@@ -14,8 +14,8 @@ namespace Conversia.Infrastructure.Media;
 /// <summary>
 /// Downloads received media, one message per call, in three steps like the webhook worker (docs/MESSAGING.md, "Media"):
 /// <list type="number">
-/// <item><b>Claim</b> (short transaction): the oldest due pending media of an Active company, <c>FOR UPDATE SKIP LOCKED</c>. Too old for the
-/// provider (<see cref="MediaOptions.DownloadWindowHours"/>) is <c>Expired</c>; out of attempts is <c>Failed</c>; otherwise the attempt is
+/// <item><b>Claim</b> (short transaction): the oldest due pending media of a company that receives webhooks (<see cref="TenantIngestion"/>),
+/// <c>FOR UPDATE SKIP LOCKED</c>. Sent too long ago for the provider (<see cref="MediaOptions.DownloadWindowHours"/>) is <c>Expired</c>; out of attempts is <c>Failed</c>; otherwise the attempt is
 /// counted and the row leased (<see cref="MediaOptions.LeaseMinutes"/>), so a crash only delays it.</item>
 /// <item><b>Download and check</b>, with no transaction open: the channel's key (or the internal sandbox client), the limit of the kind, the
 /// content against the allow-list, then the copy into the store.</item>
@@ -53,16 +53,20 @@ public sealed class MediaDownloadRunner(
         var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         var now = time.GetUtcNow().UtcDateTime;
-        var ids = await db.Database.SqlQuery<Guid>($"""
+        // Every company that receives webhooks (TenantIngestion: Active, Paused, Suspended for a late payment): the provider keeps the file
+        // only for days, so a paused company's attachments must not be lost while its messages keep arriving.
+#pragma warning disable EF1002 // the spliced condition is TenantIngestion's constant, built from enum names; the time is a parameter
+        var ids = await db.Database.SqlQueryRaw<Guid>($$"""
             SELECT m."Id" AS "Value" FROM "Messages" m
-            JOIN "Tenants" t ON t."Id" = m."TenantId"
-            WHERE m."MediaStatus" = 'Pending' AND t."Status" = 'Active'
+            JOIN "Tenants" ON "Tenants"."Id" = m."TenantId"
+            WHERE m."MediaStatus" = 'Pending' AND {{TenantIngestion.AcceptsWebhooksSql}}
               -- due, or never tried yet (a new message is due at once, even when its time is a second ahead of ours; a released attempt is not)
-              AND (m."MediaNextAttemptAt" <= {now} OR (m."MediaAttempts" = 0 AND m."MediaNextAttemptAt" = m."SentAt"))
+              AND (m."MediaNextAttemptAt" <= {0} OR (m."MediaAttempts" = 0 AND m."MediaNextAttemptAt" = m."SentAt"))
             ORDER BY m."MediaNextAttemptAt"
             LIMIT 1
             FOR UPDATE OF m SKIP LOCKED
-            """).ToListAsync(cancellationToken);
+            """, now).ToListAsync(cancellationToken);
+#pragma warning restore EF1002
         if (ids.Count == 0)
         {
             return null;
@@ -70,7 +74,11 @@ public sealed class MediaDownloadRunner(
 
         var message = await db.Messages.IgnoreQueryFilters().SingleAsync(m => m.Id == ids[0], cancellationToken);
         Claim? work = null;
-        if (now - message.CreatedAt > TimeSpan.FromHours(options.DownloadWindowHours) || message.MediaId is null)
+        // The provider's window runs from when the message was sent (provider time), so a delivery processed late does not ask for a file
+        // Meta already dropped. Imported history is the exception: its follow-up brings a fresh media id for a message sent long ago, so its
+        // window runs from when it was stored.
+        var windowStart = message.IsImported ? message.CreatedAt : message.SentAt;
+        if (now - windowStart > TimeSpan.FromHours(options.DownloadWindowHours) || message.MediaId is null)
         {
             message.MarkMediaUnavailable(MediaStatus.Expired);
         }

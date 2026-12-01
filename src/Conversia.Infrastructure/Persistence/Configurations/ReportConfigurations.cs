@@ -87,6 +87,7 @@ public class ReportDeliveryConfiguration : IEntityTypeConfiguration<ReportDelive
         builder.HasKey(d => d.Id);
         builder.Property(d => d.Channel).IsRequired().HasConversion<string>().HasMaxLength(EnumColumns.MaxLength);
         builder.Property(d => d.Status).IsRequired().HasConversion<string>().HasMaxLength(EnumColumns.MaxLength);
+        builder.Property(d => d.SendingAttempt);
         builder.Property(d => d.ErrorCode).HasMaxLength(ReportDelivery.ErrorCodeMaxLength);
         builder.Property(d => d.ProviderMessageId).HasMaxLength(ReportDelivery.ProviderMessageIdMaxLength);
         builder.Property(d => d.CreatedAt).IsRequired();

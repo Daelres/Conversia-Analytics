@@ -47,6 +47,8 @@ public static class AuditFormat
             PlatformAuditLog.Actions.LicenseReleased => new AuditText(
                 Flag(details, "lineDeactivated") == true ? "Liberó una licencia de línea y desactivó su línea" : "Liberó una licencia de línea", Number(details)),
             PlatformAuditLog.Actions.LicenseRetired => new AuditText("Retiró una licencia de línea", Number(details)),
+            PlatformAuditLog.Actions.UserPermissionGranted => new AuditText($"Concedió el permiso «{PermissionName(details)}»", UserOf(details)),
+            PlatformAuditLog.Actions.UserPermissionRevoked => new AuditText($"Revocó el permiso «{PermissionName(details)}»", UserOf(details)),
             _ => new AuditText($"Cambio registrado ({entry.Action})", null),
         };
     }
@@ -89,6 +91,14 @@ public static class AuditFormat
            + (entry.ReasonCode is { Length: > 0 } code ? $" ({ReasonCodeLabel(code)})" : string.Empty);
 
     /// <summary>The reason codes of the system in words; an unknown one is shown by its code.</summary>
+    // The permission's label when its name is known; the stored name otherwise (a permission retired since).
+    private static string PermissionName(JsonElement details)
+        => Text(details, "permission") is { } name && Enum.TryParse<Conversia.Domain.Enums.Permission>(name, out var permission)
+            ? PermissionLabels.For(permission)
+            : Text(details, "permission") ?? MetricsFormat.NoData;
+
+    private static string? UserOf(JsonElement details) => Text(details, "userId") is { Length: > 0 } id ? $"Usuario {id}" : null;
+
     public static string ReasonCodeLabel(string code) => code switch
     {
         Conversia.Domain.Common.ReasonCodes.BillingPastDue => "pago vencido",

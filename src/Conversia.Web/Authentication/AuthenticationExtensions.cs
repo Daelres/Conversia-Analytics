@@ -19,8 +19,21 @@ public static class AuthenticationExtensions
     /// <summary>The role claim the Web puts on an administrator's cookie (the API alone decides what the token may do).</summary>
     public const string AdminRole = "platform_admin";
 
-    public static IServiceCollection AddWebAuthentication(this IServiceCollection services)
+    /// <summary>
+    /// Local plain-http stacks only (the compose stack on <c>http://localhost</c>): <c>true</c> lets the session cookies follow the request's
+    /// scheme outside Development. Default false. Never set it where the Web is reached over the network.
+    /// </summary>
+    public const string AllowInsecureCookiesKey = "Auth:AllowInsecureCookies";
+
+    /// <param name="environment">
+    /// Outside Development the session cookies are always <c>Secure</c>: behind the TLS proxy the Web may see plain http, and a session cookie
+    /// must never travel without TLS. Development keeps <c>SameAsRequest</c> for the http-only local profile, and so does
+    /// <see cref="AllowInsecureCookiesKey"/> when it is set to true.
+    /// </param>
+    public static IServiceCollection AddWebAuthentication(this IServiceCollection services, IHostEnvironment environment, IConfiguration configuration)
     {
+        var sameAsRequest = environment.IsDevelopment() || configuration.GetValue(AllowInsecureCookiesKey, defaultValue: false);
+        var securePolicy = sameAsRequest ? CookieSecurePolicy.SameAsRequest : CookieSecurePolicy.Always;
         services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
             .AddCookie(options =>
             {
@@ -29,8 +42,7 @@ public static class AuthenticationExtensions
                 options.Cookie.Name = ".Conversia.Auth";
                 options.Cookie.HttpOnly = true;
                 options.Cookie.SameSite = SameSiteMode.Lax;
-                // Secure whenever the request is https; "Always" would break the http-only local profile.
-                options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+                options.Cookie.SecurePolicy = securePolicy;
                 // Sliding renewal would let the cookie outlive the JWT it carries.
                 options.SlidingExpiration = false;
             })
@@ -44,7 +56,7 @@ public static class AuthenticationExtensions
                 options.Cookie.Name = ".Conversia.Admin";
                 options.Cookie.HttpOnly = true;
                 options.Cookie.SameSite = SameSiteMode.Strict;
-                options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+                options.Cookie.SecurePolicy = securePolicy;
                 options.SlidingExpiration = false;
             });
         services.AddAuthorization(options => options.AddPolicy(AdminPolicy, policy => policy

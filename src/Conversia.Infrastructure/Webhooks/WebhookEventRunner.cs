@@ -64,13 +64,14 @@ public sealed class WebhookEventRunner(
         }
         catch (Exception ex)
         {
-            await RecordFailureAsync(claimed.EventId, claimed.TenantId, ex);
+            await RecordFailureAsync(claimed, ex);
         }
 
         return true;
     }
 
-    private sealed record Claimed(Guid EventId, Guid TenantId, bool AlreadyHandled = false);
+    /// <param name="Attempt">The attempt count the claim left on the event: bookkeeping applies only while the event still holds it.</param>
+    private sealed record Claimed(Guid EventId, Guid TenantId, int Attempt = 0, bool AlreadyHandled = false, DateTime? LeasedUntil = null);
 
     private async Task<Claimed?> ClaimAsync(CancellationToken cancellationToken)
     {
@@ -117,7 +118,7 @@ public sealed class WebhookEventRunner(
         webhookEvent.BeginAttempt(now, options.Lease);
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        return new Claimed(webhookEvent.Id, webhookEvent.TenantId);
+        return new Claimed(webhookEvent.Id, webhookEvent.TenantId, webhookEvent.Attempts, LeasedUntil: webhookEvent.NextAttemptAt);
     }
 
     private async Task ProcessClaimedAsync(Claimed claimed, CancellationToken cancellationToken)
@@ -137,7 +138,7 @@ public sealed class WebhookEventRunner(
         if (!await TryLockTenantAsync(db, claimed.TenantId, budget.Token))
         {
             await transaction.RollbackAsync(CancellationToken.None);
-            await DeferAsync(claimed.EventId);
+            await DeferAsync(claimed);
             return;
         }
 
@@ -163,7 +164,7 @@ public sealed class WebhookEventRunner(
         catch (WebhookPermanentFailureException ex)
         {
             await transaction.RollbackAsync(CancellationToken.None);
-            await FailPermanentlyAsync(claimed.EventId, claimed.TenantId, ex);
+            await FailPermanentlyAsync(claimed, ex);
             return;
         }
 
@@ -225,34 +226,39 @@ public sealed class WebhookEventRunner(
 
     // ---- Bookkeeping: fresh scope, fresh transaction, no tenant context (the event is addressed by id). Never throws. ----
 
-    private async Task DeferAsync(Guid eventId)
+    private async Task DeferAsync(Claimed claimed)
     {
         // 50% to 150% of the base delay, so deferred events of one busy tenant do not all come back at the same instant.
         var delay = TimeSpan.FromSeconds(options.TenantBusyDelaySeconds * (0.5 + Random.Shared.NextDouble()));
-        await BookkeepAsync(eventId, "defer", (webhookEvent, now) => webhookEvent.Defer(now, delay));
-        logger.LogInformation("Webhook event {EventId} deferred {Delay:0.#} s: its tenant is being processed by another worker.", eventId, delay.TotalSeconds);
+        if (await BookkeepAsync(claimed, "defer", (webhookEvent, now) => webhookEvent.Defer(now, delay)))
+        {
+            logger.LogInformation("Webhook event {EventId} deferred {Delay:0.#} s: its tenant is being processed by another worker.", claimed.EventId, delay.TotalSeconds);
+        }
     }
 
-    private async Task FailPermanentlyAsync(Guid eventId, Guid tenantId, Exception exception)
+    private async Task FailPermanentlyAsync(Claimed claimed, Exception exception)
     {
         var error = WebhookErrors.Describe(exception);
         var attempts = 0;
-        await BookkeepAsync(eventId, "fail", (webhookEvent, _) =>
+        if (await BookkeepAsync(claimed, "fail", (webhookEvent, _) =>
+            {
+                webhookEvent.Fail(error);
+                attempts = webhookEvent.Attempts;
+            }))
         {
-            webhookEvent.Fail(error);
-            attempts = webhookEvent.Attempts;
-        });
-        await ReportFailedAsync(eventId, tenantId, attempts, exception.GetType().FullName ?? exception.GetType().Name, error);
+            await ReportFailedAsync(claimed.EventId, claimed.TenantId, attempts, exception.GetType().FullName ?? exception.GetType().Name, error);
+        }
     }
 
-    private async Task RecordFailureAsync(Guid eventId, Guid tenantId, Exception exception)
+    private async Task RecordFailureAsync(Claimed claimed, Exception exception)
     {
+        var (eventId, tenantId) = (claimed.EventId, claimed.TenantId);
         var error = WebhookErrors.Describe(exception);
         var failedForGood = false;
         var attempts = 0;
         var next = default(DateTime);
 
-        var recorded = await BookkeepAsync(eventId, "record the failure of", (webhookEvent, now) =>
+        var recorded = await BookkeepAsync(claimed, "record the failure of", (webhookEvent, now) =>
         {
             webhookEvent.RegisterFailure(error, now, options.MaxAttempts, options.RetryBaseDelay);
             failedForGood = webhookEvent.Status == WebhookEventStatus.Failed;
@@ -262,7 +268,7 @@ public sealed class WebhookEventRunner(
 
         if (!recorded)
         {
-            return; // the lease will bring the event back; the attempt it used stays counted
+            return; // not recorded (or no longer ours): the lease brings the event back, with the attempt it used still counted
         }
 
         if (failedForGood)
@@ -293,8 +299,12 @@ public sealed class WebhookEventRunner(
         });
     }
 
-    private async Task<bool> BookkeepAsync(Guid eventId, string what, Action<WebhookEvent, DateTime> change)
+    // Applied only while the event is still the claimed attempt (Pending, same attempt count and still this claim's lease: another worker that
+    // claimed it and gave its attempt back moved the lease), like the media job's record step: a worker that
+    // outlived its lease must not move an event another worker finished (or claimed again) toward Failed, nor give back its attempt.
+    private async Task<bool> BookkeepAsync(Claimed claimed, string what, Action<WebhookEvent, DateTime> change)
     {
+        var eventId = claimed.EventId;
         try
         {
             await using var scope = scopeFactory.CreateAsyncScope();
@@ -302,7 +312,19 @@ public sealed class WebhookEventRunner(
             await using var transaction = await db.Database.BeginTransactionAsync(CancellationToken.None);
             await SetTimeoutsAsync(db, CancellationToken.None);
 
-            var webhookEvent = await db.WebhookEvents.IgnoreQueryFilters().SingleAsync(e => e.Id == eventId, CancellationToken.None);
+            var rows = await db.WebhookEvents
+                .FromSql($"""SELECT * FROM "WebhookEvents" WHERE "Id" = {eventId} FOR UPDATE""")
+                .IgnoreQueryFilters()
+                .ToListAsync(CancellationToken.None);
+            var webhookEvent = rows.SingleOrDefault();
+            if (webhookEvent is null || webhookEvent.Status != WebhookEventStatus.Pending || webhookEvent.Attempts != claimed.Attempt
+                || webhookEvent.NextAttemptAt != claimed.LeasedUntil)
+            {
+                await transaction.CommitAsync(CancellationToken.None);
+                logger.LogInformation("Webhook event {EventId} is no longer this worker's claim (finished, claimed again or deleted); nothing to {What}.", eventId, what);
+                return false;
+            }
+
             change(webhookEvent, UtcNow());
             await db.SaveChangesAsync(CancellationToken.None);
             await transaction.CommitAsync(CancellationToken.None);

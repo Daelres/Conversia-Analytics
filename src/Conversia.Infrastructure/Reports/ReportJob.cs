@@ -19,10 +19,11 @@ namespace Conversia.Infrastructure.Reports;
 /// <list type="number">
 /// <item><b>Retention</b>: reports older than <c>Reports:RetentionDays</c> are deleted with their deliveries.</item>
 /// <item><b>Generation</b>: each active definition of an active company whose latest occurrence is due (within the catch-up window, not before it
-/// existed) and has no report yet gets one, in a scope whose tenant is set. The unique (definition, period) index is the idempotency key: a second
-/// instance that writes the same report gets a unique violation and drops its copy.</item>
-/// <item><b>Delivery</b>: the due pending deliveries are claimed (<c>FOR UPDATE SKIP LOCKED</c>, leased) and sent one by one; each ends sent,
-/// retried with backoff, or failed with a stable code.</item>
+/// existed) and has no report yet gets one, in a scope whose tenant is set. An advisory lock per (definition, period) keeps a second instance from
+/// writing (and paying the model for) the same report; the unique (definition, period) index stays the last guard: a second instance that writes
+/// the same report gets a unique violation and drops its copy.</item>
+/// <item><b>Delivery</b>: the due pending deliveries are claimed (<c>FOR UPDATE SKIP LOCKED</c>, leased) and sent one by one, each on its own; each
+/// ends sent, retried with backoff, or failed with a stable code.</item>
 /// </list>
 /// </summary>
 /// <summary>What one generation run did: the reports stored, and the periods skipped because they were older than the catch-up window.</summary>
@@ -34,6 +35,15 @@ public sealed class ReportJobRunner(IServiceScopeFactory scopes, ReportSettings 
 
     // The skipped periods already warned about by this instance (one warning per period, not one per run).
     private readonly System.Collections.Concurrent.ConcurrentDictionary<(Guid, DateOnly), byte> _warned = new();
+
+    // Outcomes of attempts (a send, or a send whose result is unknown) that this instance could not store: recorded, never repeated, at the
+    // next claim of the delivery.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, DeliveryOutcome> _unrecorded = new();
+
+    /// <summary>How many times, and how far apart, storing a delivery's outcome is retried with a fresh scope.</summary>
+    private const int RecordRetries = 2;
+
+    private static readonly TimeSpan RecordRetryDelay = TimeSpan.FromMilliseconds(250);
 
     private DateTime Now => time.GetUtcNow().UtcDateTime;
 
@@ -78,15 +88,26 @@ public sealed class ReportJobRunner(IServiceScopeFactory scopes, ReportSettings 
                 .ToListAsync(cancellationToken);
         }
 
+        var occurrences = definitions
+            .Select(d => (Definition: d, Occurrence: ReportSchedule.Latest(d.Frequency, d.SendDayOfWeek, d.SendHour, utcNow, zone)))
+            .ToList();
+        var reported = await ReportedAsync(
+            [.. occurrences.Where(o => o.Occurrence.DueUtc <= utcNow && o.Occurrence.DueUtc >= o.Definition.CreatedAt)
+                .Select(o => (o.Definition.Id, o.Definition.Frequency, o.Occurrence.Period.From))],
+            cancellationToken);
+
         var stored = 0;
         var skipped = new List<(Guid, DateOnly)>();
-        foreach (var definition in definitions)
+        foreach (var (definition, occurrence) in occurrences)
         {
-            var occurrence = ReportSchedule.Latest(definition.Frequency, definition.SendDayOfWeek, definition.SendHour, utcNow, zone);
+            if (reported.Contains((definition.Id, definition.Frequency, occurrence.Period.From)))
+            {
+                continue;
+            }
+
             if (!ReportSchedule.IsDue(occurrence, utcNow, definition.CreatedAt, TimeSpan.FromHours(settings.CatchUpHours)))
             {
-                if (occurrence.DueUtc <= utcNow && occurrence.DueUtc >= definition.CreatedAt
-                    && !await ExistsAsync(definition.Id, definition.Frequency, occurrence.Period.From, cancellationToken))
+                if (occurrence.DueUtc <= utcNow && occurrence.DueUtc >= definition.CreatedAt)
                 {
                     skipped.Add((definition.Id, occurrence.Period.From));
                     if (_warned.TryAdd((definition.Id, occurrence.Period.From), 0))
@@ -118,11 +139,23 @@ public sealed class ReportJobRunner(IServiceScopeFactory scopes, ReportSettings 
         return new ReportGenerationRun(stored, skipped);
     }
 
-    private async Task<bool> ExistsAsync(Guid definitionId, ReportFrequency frequency, DateOnly periodFrom, CancellationToken cancellationToken)
+    /// <summary>Which of the given (definition, frequency, period) already have a report: one query for the whole run (the unique index serves it).</summary>
+    private async Task<HashSet<(Guid, ReportFrequency, DateOnly)>> ReportedAsync(
+        IReadOnlyList<(Guid DefinitionId, ReportFrequency Frequency, DateOnly PeriodFrom)> keys, CancellationToken cancellationToken)
     {
+        if (keys.Count == 0)
+        {
+            return [];
+        }
+
+        var ids = keys.Select(k => k.DefinitionId).Distinct().ToList();
+        var periods = keys.Select(k => k.PeriodFrom).Distinct().ToList();
         await using var scope = scopes.CreateAsyncScope();
-        return await scope.ServiceProvider.GetRequiredService<ApplicationDbContext>().ManagerReports.IgnoreQueryFilters()
-            .AnyAsync(r => r.DefinitionId == definitionId && r.Frequency == frequency && r.PeriodFrom == periodFrom, cancellationToken);
+        var rows = await scope.ServiceProvider.GetRequiredService<ApplicationDbContext>().ManagerReports.IgnoreQueryFilters()
+            .Where(r => ids.Contains(r.DefinitionId) && periods.Contains(r.PeriodFrom))
+            .Select(r => new { r.DefinitionId, r.Frequency, r.PeriodFrom })
+            .ToListAsync(cancellationToken);
+        return [.. rows.Select(r => (r.DefinitionId, r.Frequency, r.PeriodFrom))];
     }
 
     /// <summary>Writes and stores the report of one definition and period, with its deliveries. Null when it already exists.</summary>
@@ -132,7 +165,18 @@ public sealed class ReportJobRunner(IServiceScopeFactory scopes, ReportSettings 
         scope.ServiceProvider.GetRequiredService<ITenantContext>().SetTenant(tenantId);
         var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         var definition = await db.ReportDefinitions.AsNoTracking().Include(d => d.Recipients).FirstOrDefaultAsync(d => d.Id == definitionId, cancellationToken);
-        if (definition is null
+        if (definition is null)
+        {
+            return null;
+        }
+
+        // One writer per (definition, period) across instances, so the model is paid once: a transaction-level advisory lock, held on a
+        // connection of its own until this method returns (the report below is saved by another connection, so a later failure never takes the
+        // ledger entry with it). When another instance holds it, that instance is writing this report.
+        await using var lockScope = scopes.CreateAsyncScope();
+        var lockDb = lockScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        await using var lockTransaction = await lockDb.Database.BeginTransactionAsync(cancellationToken);
+        if (!await TryLockPeriodAsync(lockDb, definitionId, definition.Frequency, period.From, cancellationToken)
             || await db.ManagerReports.AnyAsync(r => r.DefinitionId == definitionId && r.Frequency == definition.Frequency && r.PeriodFrom == period.From, cancellationToken))
         {
             return null;
@@ -185,6 +229,12 @@ public sealed class ReportJobRunner(IServiceScopeFactory scopes, ReportSettings 
         return report.Id;
     }
 
+    private static Task<bool> TryLockPeriodAsync(ApplicationDbContext db, Guid definitionId, ReportFrequency frequency, DateOnly periodFrom, CancellationToken cancellationToken)
+    {
+        var key = $"conversia.report:{definitionId:N}:{frequency}:{periodFrom:yyyy-MM-dd}";
+        return db.Database.SqlQuery<bool>($"SELECT pg_try_advisory_xact_lock(hashtextextended({key}, 0)) AS \"Value\"").SingleAsync(cancellationToken);
+    }
+
     /// <summary>Sends the due pending deliveries. Returns how many attempts were made.</summary>
     public async Task<int> DeliverDueAsync(DateTime utcNow, CancellationToken cancellationToken = default)
     {
@@ -194,7 +244,16 @@ public sealed class ReportJobRunner(IServiceScopeFactory scopes, ReportSettings 
             var claimed = await ClaimAsync(utcNow, cancellationToken);
             foreach (var (id, attempt) in claimed)
             {
-                await DeliverAsync(id, attempt, cancellationToken);
+                try
+                {
+                    await DeliverAsync(id, attempt, cancellationToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    // One delivery never holds back the rest of the batch; this one is claimed again when its lease runs out.
+                    logger.LogError(ReportDeliveryFailed, "Delivery {DeliveryId} could not be attempted ({ExceptionType}).", id, ex.GetType().Name);
+                }
+
                 attempts++;
             }
 
@@ -248,18 +307,97 @@ public sealed class ReportJobRunner(IServiceScopeFactory scopes, ReportSettings 
 
         var delivery = await db.ReportDeliveries.IgnoreQueryFilters().FirstAsync(d => d.Id == deliveryId, cancellationToken);
         scope.ServiceProvider.GetRequiredService<ITenantContext>().SetTenant(delivery.TenantId);
-        try
+        DeliveryOutcome outcome;
+        if (_unrecorded.TryGetValue(deliveryId, out var earlier))
         {
-            var outcome = await AttemptAsync(scope.ServiceProvider, db, delivery, cancellationToken);
-            Apply(delivery, outcome, Now);
+            // This instance already made the attempt but could not record it: record it now instead of sending again.
+            outcome = earlier;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        else if (delivery.SendingAttempt is int started && started != claimedAttempt)
         {
-            logger.LogError(ReportDeliveryFailed, "Delivery {DeliveryId} of report {ReportId} failed unexpectedly ({ExceptionType}).", delivery.Id, delivery.ReportId, ex.GetType().Name);
-            Apply(delivery, DeliveryOutcome.Retry(ReportDeliveryCodes.Unexpected), Now);
+            logger.LogWarning(ReportDeliveryFailed,
+                "Delivery {DeliveryId} of report {ReportId} started sending on attempt {StartedAttempt} with unstored outcome; marking as outcome_unknown to avoid duplicates.",
+                delivery.Id, delivery.ReportId, started);
+            outcome = DeliveryOutcome.Fail(ReportDeliveryCodes.OutcomeUnknown);
+        }
+        else
+        {
+            var marked = await db.ReportDeliveries.IgnoreQueryFilters()
+                .Where(d => d.Id == deliveryId && d.Status == ReportDeliveryStatus.Pending && d.Attempts == claimedAttempt)
+                .ExecuteUpdateAsync(u => u.SetProperty(d => d.SendingAttempt, claimedAttempt), cancellationToken);
+            if (marked == 0)
+            {
+                return;
+            }
+
+            try
+            {
+                outcome = await AttemptAsync(scope.ServiceProvider, db, delivery, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                logger.LogError(ReportDeliveryFailed, "Delivery {DeliveryId} of report {ReportId} failed unexpectedly ({ExceptionType}).", delivery.Id, delivery.ReportId, ex.GetType().Name);
+                outcome = DeliveryOutcome.Retry(ReportDeliveryCodes.Unexpected);
+            }
         }
 
-        await db.SaveChangesAsync(CancellationToken.None);
+        await RecordAsync(db, delivery, claimedAttempt, outcome);
+    }
+
+    /// <summary>
+    /// Stores the outcome of an attempt. A message may have left already, so a transient database error must not turn into a second send: the
+    /// save is retried with a fresh scope, and when it still fails, an outcome that may have reached someone is kept in memory, so that when this
+    /// instance claims the delivery again (after its lease) it records that outcome instead of sending again (docs/REPORTS.md, "Duplicates").
+    /// </summary>
+    private async Task RecordAsync(ApplicationDbContext db, ReportDelivery delivery, int claimedAttempt, DeliveryOutcome outcome)
+    {
+        var now = Now;
+        Apply(delivery, outcome, now);
+        db.Entry(delivery).Property(d => d.SendingAttempt).IsModified = true;
+        Exception? failure;
+        try
+        {
+            await db.SaveChangesAsync(CancellationToken.None);
+            _unrecorded.TryRemove(delivery.Id, out _);
+            return;
+        }
+        catch (Exception ex)
+        {
+            failure = ex;
+        }
+
+        for (var retry = 1; retry <= RecordRetries; retry++)
+        {
+            await Task.Delay(RecordRetryDelay * retry, CancellationToken.None); // wall clock: a database pause, not the schedule
+            try
+            {
+                await using var scope = scopes.CreateAsyncScope();
+                var fresh = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var stored = await fresh.ReportDeliveries.IgnoreQueryFilters()
+                    .FirstOrDefaultAsync(d => d.Id == delivery.Id && d.Status == ReportDeliveryStatus.Pending && d.Attempts == claimedAttempt, CancellationToken.None);
+                if (stored is not null)
+                {
+                    Apply(stored, outcome, now);
+                    await fresh.SaveChangesAsync(CancellationToken.None);
+                }
+
+                _unrecorded.TryRemove(delivery.Id, out _);
+                return;
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+        }
+
+        if (outcome.Kind is OutcomeKind.Sent or OutcomeKind.Failed)
+        {
+            _unrecorded[delivery.Id] = outcome;
+        }
+
+        logger.LogError(ReportDeliveryFailed,
+            "The outcome {Outcome} of delivery {DeliveryId} of report {ReportId} could not be stored ({ExceptionType}); it is recorded, not sent again, when this instance claims it after its lease.",
+            outcome.Kind, delivery.Id, delivery.ReportId, failure.GetType().Name);
     }
 
     private void Apply(ReportDelivery delivery, DeliveryOutcome outcome, DateTime utcNow)
@@ -441,6 +579,7 @@ public static class ReportDeliveryCodes
     public const string Unexpected = "unexpected_error";
     public const string CompanyInactive = "company_inactive";
     public const string ChannelRemoved = "channel_removed";
+    public const string OutcomeUnknown = "outcome_unknown";
 }
 
 /// <summary><c>Reports:Job:*</c> drives this: off in the test hosts (they call the runner with the time they choose).</summary>

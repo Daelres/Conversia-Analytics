@@ -3,7 +3,11 @@ using System.Net.Http.Json;
 using Conversia.Application.DTOs;
 using Conversia.Application.DTOs.Conversations;
 using Conversia.Domain.Enums;
+using Conversia.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 using static Conversia.IntegrationTests.TestHelpers;
 
 namespace Conversia.IntegrationTests;
@@ -245,6 +249,76 @@ public class ConversationsApiTests
     }
 
     [Fact]
+    public async Task ALongConversation_ReturnsTheNewestMessages_StillInTimeOrder()
+    {
+        using var f = await NewTenantAsync();
+        var total = ConversationDetailResponse.MaxMessages + 3;
+        var seeded = await SeedAsync(f, D0, Enumerable.Range(0, total).Select(i => i % 2 == 0 ? In(i, $"m{i}") : Out(i, $"m{i}")).ToArray());
+
+        var detail = (await f.Tenant.Owner.Client.GetFromJsonAsync<ConversationDetailResponse>($"{Url}/{seeded.ConversationId}"))!;
+
+        // The oldest three are left out, not the newest: the chat must end with what the customer said last.
+        Assert.Equal(ConversationDetailResponse.MaxMessages, detail.Messages.Count);
+        Assert.Equal(total, detail.MessageCount);
+        Assert.Equal("m3", detail.Messages[0].Text);
+        Assert.Equal($"m{total - 1}", detail.Messages[^1].Text);
+        Assert.Equal(detail.Messages.OrderBy(m => m.SentAt).Select(m => m.Id), detail.Messages.Select(m => m.Id));
+    }
+
+    [Fact]
+    public async Task PagingBack_ReturnsTheMessagesBeforeTheGivenOne_AndSaysWhetherOlderOnesExist()
+    {
+        using var f = await NewTenantAsync();
+        var total = ConversationDetailResponse.MaxMessages + 3;
+        var seeded = await SeedAsync(f, D0, Enumerable.Range(0, total).Select(i => i % 2 == 0 ? In(i, $"m{i}") : Out(i, $"m{i}")).ToArray());
+        var newest = (await f.Tenant.Owner.Client.GetFromJsonAsync<ConversationDetailResponse>($"{Url}/{seeded.ConversationId}"))!;
+        Assert.True(newest.HasOlderMessages);
+
+        var older = (await f.Tenant.Owner.Client.GetFromJsonAsync<ConversationDetailResponse>($"{Url}/{seeded.ConversationId}?before={newest.Messages[0].Id}"))!;
+
+        Assert.Equal(["m0", "m1", "m2"], older.Messages.Select(m => m.Text));
+        Assert.False(older.HasOlderMessages);
+        Assert.Equal(total, older.MessageCount);
+
+        // A message in the middle: the page ends right before it, still in time order, and older ones remain.
+        var middle = (await f.Tenant.Owner.Client.GetFromJsonAsync<ConversationDetailResponse>($"{Url}/{seeded.ConversationId}?before={newest.Messages[^1].Id}"))!;
+        Assert.Equal(ConversationDetailResponse.MaxMessages, middle.Messages.Count);
+        Assert.Equal($"m{total - 2}", middle.Messages[^1].Text);
+        Assert.Equal("m2", middle.Messages[0].Text);
+        Assert.True(middle.HasOlderMessages);
+    }
+
+    [Fact]
+    public async Task AShortConversation_HasNoOlderMessages()
+    {
+        using var f = await NewTenantAsync();
+        var seeded = await SeedAsync(f, D0, In(0, "uno"), Out(60, "dos"));
+
+        var detail = (await f.Tenant.Owner.Client.GetFromJsonAsync<ConversationDetailResponse>($"{Url}/{seeded.ConversationId}"))!;
+
+        Assert.Equal(["uno", "dos"], detail.Messages.Select(m => m.Text));
+        Assert.False(detail.HasOlderMessages);
+    }
+
+    [Fact]
+    public async Task PagingBack_FromAMessageThatIsNotOfThisConversation_Is404()
+    {
+        using var f = await NewTenantAsync();
+        using var other = await NewTenantAsync();
+        var seeded = await SeedAsync(f, D0, In(0, "a"), In(1, "b"));
+        var sibling = await SeedAsync(f, D0.AddHours(1), In(0, "otra"));
+        var foreign = await SeedAsync(other, D0, In(0, "ajena"));
+        var siblingMessage = (await f.Tenant.Owner.Client.GetFromJsonAsync<ConversationDetailResponse>($"{Url}/{sibling.ConversationId}"))!.Messages[0].Id;
+        var foreignMessage = (await other.Tenant.Owner.Client.GetFromJsonAsync<ConversationDetailResponse>($"{Url}/{foreign.ConversationId}"))!.Messages[0].Id;
+
+        foreach (var before in new[] { siblingMessage, foreignMessage, Guid.NewGuid() })
+        {
+            var response = await f.Tenant.Owner.Client.GetAsync($"{Url}/{seeded.ConversationId}?before={before}");
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        }
+    }
+
+    [Fact]
     public async Task AMessageWithoutText_ShowsANullText()
     {
         using var f = await NewTenantAsync();
@@ -371,6 +445,53 @@ public class ConversationsApiTests
         var cleared = await client.PutAsJsonAsync($"{Url}/{seeded.ConversationId}/advisor", new { advisorId = (Guid?)null });
         Assert.Equal(HttpStatusCode.OK, cleared.StatusCode);
         Assert.Null((await LoadAsync(_factory.Services, seeded.ConversationId)).Conversation.AdvisorId);
+    }
+
+    [Fact]
+    public async Task AssignAdvisor_WaitsForTheConversationRowLock_BeforeReadingTheConversation()
+    {
+        using var f = await NewTenantAsync();
+        var seeded = await SeedAsync(f, D0);
+        var advisor = await CreateAdvisorAsync(f.Tenant.Owner.Client, f.Branch.Id);
+
+        // Another writer (the classifier, the closer, ingestion) holds the conversation row, the lock every writer takes first.
+        using var scope = _factory.Services.CreateScope();
+        var other = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        await using var holder = await other.Database.BeginTransactionAsync();
+        await other.Database.ExecuteSqlAsync($"SELECT 1 FROM \"Conversations\" WHERE \"Id\" = {seeded.ConversationId} FOR UPDATE");
+
+        var assignment = f.Tenant.Owner.Client.PutAsJsonAsync($"{Url}/{seeded.ConversationId}/advisor", new { advisorId = advisor.Id });
+
+        // The assignment queues on the locking read itself, not on its final UPDATE: it decides on the row the other writer leaves.
+        await WaitUntilALockingReadOfConversationsWaitsAsync();
+        Assert.False(assignment.IsCompleted);
+
+        await holder.CommitAsync();
+        var response = await assignment.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(advisor.Id, (await LoadAsync(_factory.Services, seeded.ConversationId)).Conversation.AdvisorId);
+    }
+
+    // Polls the server (not the clock) until a session waits for a row lock in a SELECT ... FOR UPDATE on Conversations; bounded.
+    private async Task WaitUntilALockingReadOfConversationsWaitsAsync()
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        await using var connection = new NpgsqlConnection(_factory.ServerConnectionString);
+        await connection.OpenAsync();
+        while (DateTime.UtcNow < deadline)
+        {
+            await using var command = new NpgsqlCommand(
+                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%FOR UPDATE%' AND query LIKE '%\"Conversations\"%' AND query NOT LIKE '%pg_stat_activity%'",
+                connection);
+            if ((long)(await command.ExecuteScalarAsync())! > 0)
+            {
+                return;
+            }
+
+            await Task.Delay(20);
+        }
+
+        throw new TimeoutException("The assignment never waited for the conversation row lock in a locking read.");
     }
 
     [Fact]

@@ -70,6 +70,7 @@ public static class ReportLabels
         "provider_unreachable" => "WhatsApp no respondió; no se reintenta para evitar mensajes repetidos.",
         "provider_limit_reached" => "Se alcanzó el límite de envíos; se reintenta más tarde.",
         "smtp_unavailable" or "smtp_temporary" or "smtp_tls" or "smtp_authentication" => "El servidor de correo no respondió; se reintenta más tarde.",
+        "outcome_unknown" => "No se pudo confirmar si el informe se envió; no se reenvió para evitar duplicados.",
         _ => "No se pudo enviar.",
     };
 }

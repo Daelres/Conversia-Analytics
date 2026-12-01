@@ -64,7 +64,8 @@ public interface IApiClient
 
     Task<ApiResult<PagedResponse<ConversationListItem>>> GetConversationsAsync(string token, ConversationQuery query, CancellationToken cancellationToken = default);
 
-    Task<ApiResult<ConversationDetailResponse>> GetConversationAsync(string token, Guid id, CancellationToken cancellationToken = default);
+    /// <param name="before">A message of the conversation: the page of messages before it (<c>?before=</c>). Null: the newest messages.</param>
+    Task<ApiResult<ConversationDetailResponse>> GetConversationAsync(string token, Guid id, Guid? before = null, CancellationToken cancellationToken = default);
 
     /// <summary><c>PUT /api/conversations/{id}/advisor</c>; a null <see cref="AssignAdvisorRequest.AdvisorId"/> leaves the conversation unassigned.</summary>
     Task<ApiResult<ConversationListItem>> AssignAdvisorAsync(string token, Guid id, AssignAdvisorRequest request, CancellationToken cancellationToken = default);
@@ -182,6 +183,12 @@ public interface IApiClient
     Task<ApiResult<LineLicenseResponse>> RetireAdminLicenseAsync(string token, Guid id, CancellationToken cancellationToken = default);
 
     Task<ApiResult<PagedResponse<AuditEntryResponse>>> GetAdminAuditAsync(string token, AdminAuditQuery query, CancellationToken cancellationToken = default);
+
+    /// <summary>The users of a company with their permissions and owner flag (administrator token).</summary>
+    Task<ApiResult<IReadOnlyList<TenantUserResponse>>> GetAdminTenantUsersAsync(string token, Guid id, CancellationToken cancellationToken = default);
+
+    /// <summary>Grants (<paramref name="grant"/> true) or revokes a permission of a user of the company (administrator token); 204 also when nothing changed.</summary>
+    Task<ApiResult<Unit>> SetAdminUserPermissionAsync(string token, Guid id, Guid userId, Permission permission, bool grant, CancellationToken cancellationToken = default);
 
     /// <summary><c>GET /api/admin/tenants/{id}/lifecycle</c>: the company's status changes and data deletion, newest first.</summary>
     Task<ApiResult<PagedResponse<AuditEntryResponse>>> GetAdminTenantLifecycleAsync(string token, Guid id, CancellationToken cancellationToken = default);

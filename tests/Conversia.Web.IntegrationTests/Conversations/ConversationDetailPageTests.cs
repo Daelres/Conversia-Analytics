@@ -90,7 +90,8 @@ public class ConversationDetailPageTests
 
         var page = await harness.OpenAsync(Url(ConversationsStub.Won)); // the list says 12 messages, the thread carries one
 
-        Assert.Contains("Se muestran los primeros 1 de 12 mensajes", page.Document.QuerySelector("[data-testid=chat-truncated]")!.Plain());
+        // The API returns the newest messages, so the notice speaks of the latest ones, not the first.
+        Assert.Contains("Se muestran los últimos 1 de 12 mensajes", page.Document.QuerySelector("[data-testid=chat-truncated]")!.Plain());
     }
 
     [Fact]

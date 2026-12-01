@@ -1,7 +1,10 @@
 using System.Net;
 using System.Net.Http.Json;
 using Conversia.Application.DTOs.Users;
+using Conversia.Domain.Entities;
 using Conversia.Domain.Enums;
+using Conversia.Domain.Interfaces;
+using Microsoft.Extensions.DependencyInjection;
 using static Conversia.IntegrationTests.TestHelpers;
 
 namespace Conversia.IntegrationTests;
@@ -23,6 +26,16 @@ public class RevokePermissionEndpointTests
     {
         _factory = factory;
         _client = factory.CreateClient();
+    }
+
+    /// <summary>
+    /// Stores a permission row for an owner straight through the repository: nobody may grant to themselves through the endpoint
+    /// (docs/USERS_TENANTS_PERMISSIONS.md, "Who may grant what"), but rows like this exist from before that rule.
+    /// </summary>
+    private async Task SeedRowAsync(Guid userId, Permission permission)
+    {
+        using var scope = _factory.Services.CreateScope();
+        await scope.ServiceProvider.GetRequiredService<IUserPermissionRepository>().AssignAsync(UserPermission.Create(userId, permission));
     }
 
     private sealed record Scenario(TenantSession Owner, HttpClient OwnerClient, MemberSession Member) : IDisposable
@@ -114,11 +127,12 @@ public class RevokePermissionEndpointTests
     }
 
     [Fact]
-    public async Task Revoke_ByNonOwnerHoldingUsersManage_Returns204()
+    public async Task Revoke_ByNonOwnerHoldingUsersManageAndThePermission_Returns204()
     {
         using var s = await StartScenarioAsync(Permission.UsersView);
         var manager = await SeedMemberAsync(_factory, _client, s.Owner.TenantId, "manager");
         await GrantAsync(s.OwnerClient, manager.UserId, Permission.UsersManage);
+        await GrantAsync(s.OwnerClient, manager.UserId, Permission.UsersView); // a non-owner revokes only what they hold
         using var managerClient = AuthorizedClient(_factory, manager.Token);
 
         var response = await RevokeAsync(managerClient, s.Member.UserId, Permission.UsersView);
@@ -145,7 +159,7 @@ public class RevokePermissionEndpointTests
     {
         var owner = await RegisterTenantSessionAsync(_client);
         using var ownerClient = AuthorizedClient(_factory, owner.OwnerToken);
-        await GrantAsync(ownerClient, owner.OwnerId, Permission.UsersView);
+        await SeedRowAsync(owner.OwnerId, Permission.UsersView);
 
         var response = await RevokeAsync(ownerClient, owner.OwnerId, Permission.UsersView);
 
@@ -263,7 +277,7 @@ public class RevokePermissionEndpointTests
         using var otherOwnerClient = AuthorizedClient(_factory, otherOwner.OwnerToken);
         var otherMember = await SeedMemberAsync(_factory, _client, otherOwner.TenantId, "outsider");
         await GrantAsync(otherOwnerClient, otherMember.UserId, Permission.UsersView);
-        await GrantAsync(otherOwnerClient, otherOwner.OwnerId, Permission.UsersView);
+        await SeedRowAsync(otherOwner.OwnerId, Permission.UsersView);
 
         var nonexistent = await RevokeAsync(s.OwnerClient, Guid.NewGuid(), Permission.UsersView);
         var emptyGuid = await RevokeAsync(s.OwnerClient, Guid.Empty, Permission.UsersView);

@@ -76,7 +76,7 @@
         _apiErrors = result.ValidationErrors;
         _message = result.Status switch
         {
-            ApiResultStatus.Conflict => UiMessages.EmailTaken,
+            ApiResultStatus.Conflict => UiMessages.RegistrationRefused,
             ApiResultStatus.ValidationFailed => null,
             _ => UiMessages.ForCommonFailure(result) ?? UiMessages.Unavailable
         };

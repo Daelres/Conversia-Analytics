@@ -87,6 +87,9 @@ Nothing secret is baked into an image; everything below is supplied at run time.
 | `Email__Smtp__Host`, `__Port`, `__Security`, `__UserName`, `__Password` | api | with `Smtp` | TLS is mandatory: `StartTls` (587, default) or `SslOnConnect` (465). The password is a secret: only from the environment (`EMAIL_SMTP_PASSWORD`). Compose: `EMAIL_SMTP_*`. |
 | `Api__BaseUrl` | web | yes | Base URL of the API as seen from the Web container. |
 | `ErrorReporting__ApiKey` | web | no | See `ErrorLogging__ReportKey`. |
+| `RateLimiting__WebClientAddressKey` (api), `Api__ClientAddressKey` (web) | api, web | no | The same secret (at least 32 characters, or the service will not start) on both. With it the Web tells the API the browser's address on login and registration, so the per-address login limit counts each browser rather than the Web container; unset, every sign-in through the Web shares the Web's budget. Compose passes both from the one `.env` variable `WEB_CLIENT_ADDRESS_KEY`. |
+| `Auth__AllowInsecureCookies` | web | no | **Local plain-HTTP stack only.** Default `false`: outside Development the session cookies are always `Secure`. `true` lets them follow the request's scheme (`SameAsRequest`) so a session works on `http://localhost`. `docker-compose.yml` sets it to `true` for the local stack; remove it (or set `false`) wherever the Web is reached over the network behind TLS. |
+| `ForwardedHeaders__KnownProxies__N`, `ForwardedHeaders__KnownNetworks__N` | api, web | no | The reverse proxy in front of each service (addresses or CIDR ranges). The Web also trusts the proxy's `X-Forwarded-Proto`, so it sends HSTS behind TLS. |
 | `Support__ContactText` | web | no | One line of plain text (up to 300 characters) shown on the pending/suspended page so the person knows how to reach the team, for example `Escríbenos a soporte@empresa.co o al +57 300 000 0000`. Empty = no contact card. Too long or with control characters stops the Web at startup. Compose passes it from `SUPPORT_CONTACT_TEXT`; `.env.example` does not list it yet, add `SUPPORT_CONTACT_TEXT=` to your `.env` by hand. |
 | `DataProtection__KeysPath` | web | no | Directory where the Web persists its Data Protection keys. The image sets it to `/keys`. Must exist and be writable or the Web refuses to start. Unset: the framework default (not persisted in a container). |
 | `ASPNETCORE_ENVIRONMENT` | api, web | no | Defaults to Production. |
@@ -267,6 +270,9 @@ Only the host side changes; containers keep talking to each other on the interna
 - The Web's Data Protection keys live in the `web-keys` volume, unencrypted (see Volumes); the directory is mode 0700 and owned by the app user.
 - The healthcheck script is root-owned, mode 0555, and only talks to localhost.
 - Containers listen on plain HTTP (8080). Terminate TLS in a reverse proxy and configure forwarded headers (see `docs/WEBHOOKS.md`).
+- Outside Development the Web's session cookies are always `Secure`, whatever scheme the container sees, unless
+  `Auth__AllowInsecureCookies=true`. The compose file sets that opt-out because its local stack is plain http; it is for local use only:
+  any deployment reached over the network terminates TLS and must leave it unset.
 - The EF Core bundle is built with a placeholder signing key that exists only for that single build command.
 
 ## Known limitations

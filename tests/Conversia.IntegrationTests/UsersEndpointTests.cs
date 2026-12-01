@@ -136,8 +136,10 @@ public class UsersEndpointTests
         Assert.NotNull(users);
         Assert.Contains(users!, u => u.UserId == owner.OwnerId);
 
+        // Nobody grants to themselves (docs/USERS_TENANTS_PERMISSIONS.md, "Who may grant what"): the owner grants to another user.
+        var member = await CreateAndLoginNonOwnerAsync(owner.TenantId);
         var assignResponse = await client.PostAsJsonAsync(
-            $"/api/users/{owner.OwnerId}/permissions",
+            $"/api/users/{member.UserId}/permissions",
             new { permission = (int)Permission.UsersView });
 
         Assert.Equal(HttpStatusCode.NoContent, assignResponse.StatusCode);

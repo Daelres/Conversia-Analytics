@@ -196,8 +196,17 @@ public class ConversationDetailResponse : ConversationListItem
     /// <summary>When the AI last updated this conversation's fields (its scheduled analysis); null when it never did.</summary>
     public DateTime? AiAnalyzedAt { get; set; }
 
-    /// <summary>Oldest first, at most <see cref="MaxMessages"/>; <see cref="ConversationListItem.MessageCount"/> says how many exist.</summary>
+    /// <summary>
+    /// The newest <see cref="MaxMessages"/> at most (with <c>?before=</c>, the newest ones strictly older than that message), in time order
+    /// (oldest of them first); <see cref="ConversationListItem.MessageCount"/> says how many exist.
+    /// </summary>
     public IReadOnlyList<MessageResponse> Messages { get; set; } = [];
+
+    /// <summary>
+    /// Whether the conversation has messages older than the first of <see cref="Messages"/>: ask for them with <c>?before={that message's id}</c>.
+    /// False from an API older than this field.
+    /// </summary>
+    public bool HasOlderMessages { get; set; }
 
     public const int MaxMessages = 2000;
 }

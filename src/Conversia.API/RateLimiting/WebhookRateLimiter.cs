@@ -6,9 +6,10 @@ namespace Conversia.API.RateLimiting;
 /// <summary>
 /// The two limits of the webhook, both fixed one-minute windows without queueing:
 /// <list type="bullet">
-/// <item><b>Unauthenticated junk, per client IP</b>: only <i>failed</i> authentications count. An IP that used its budget is refused (429)
-/// before it is even authenticated, so guessing keys and secrets, or flooding with junk, is throttled without ever costing a legitimate
-/// provider anything.</item>
+/// <item><b>Unauthenticated junk, per client IP</b>: only <i>failed</i> authentications count. Once an IP used its budget, its requests that
+/// fail to authenticate get 429 instead of 401, and those that present no secret at all are refused before any lookup. A request that
+/// authenticates is never refused by this budget: the provider sends every customer's webhooks from a few shared addresses, so one channel
+/// with a wrong secret must not block the deliveries of all the others (docs/WEBHOOKS.md, "Rate limits").</item>
 /// <item><b>Authenticated deliveries, per channel</b>: generous, counted after the secret matched. One channel flooding (a bug, a loop at
 /// the provider) cannot use up the budget of the others, and nobody behind the same proxy IP competes for it.</item>
 /// </list>
@@ -26,15 +27,19 @@ public sealed class WebhookRateLimiter : IDisposable
         _byChannel = PartitionedRateLimiter.Create<Guid, Guid>(channel => RateLimitPartition.GetFixedWindowLimiter(channel, _ => Window(options.ChannelRateLimitPerMinute)));
     }
 
-    /// <summary>Seconds to wait when the IP used its budget of failed authentications; null when it may still try.</summary>
+    /// <summary>Seconds to wait when the IP used its budget of failed authentications; null when it may still try. Spends nothing.</summary>
     public int? RetryAfterIfBlocked(string clientIp)
     {
         using var lease = _failedByIp.AttemptAcquire(clientIp, permitCount: 0); // asks without spending
         return lease.IsAcquired ? null : RetryAfter(lease);
     }
 
-    /// <summary>Counts a failed authentication of the IP.</summary>
-    public void RegisterFailedAuthentication(string clientIp) => _failedByIp.AttemptAcquire(clientIp).Dispose();
+    /// <summary>Counts a failed authentication of the IP; the seconds to wait when that was over its budget, otherwise null.</summary>
+    public int? RegisterFailedAuthentication(string clientIp)
+    {
+        using var lease = _failedByIp.AttemptAcquire(clientIp);
+        return lease.IsAcquired ? null : RetryAfter(lease);
+    }
 
     /// <summary>Counts an authenticated delivery of the channel; the seconds to wait when the channel is over its budget, otherwise null.</summary>
     public int? RetryAfterIfChannelOverLimit(Guid channelId)

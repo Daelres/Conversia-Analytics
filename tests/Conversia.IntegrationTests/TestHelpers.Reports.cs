@@ -61,7 +61,8 @@ internal static partial class TestHelpers
         }
     }
 
-    internal sealed record ReportsHost(WebApplicationFactory<Program> Host, RecordingEmailSender Email, FakeMessageSender WhatsApp, ScriptedLlmClient? Llm)
+    internal sealed record ReportsHost(
+        WebApplicationFactory<Program> Host, RecordingEmailSender Email, FakeMessageSender WhatsApp, ScriptedLlmClient? Llm, SaveFaults? Faults = null, CommandLog? Commands = null)
     {
         public ReportJobRunner Runner => Host.Services.GetRequiredService<ReportJobRunner>();
 
@@ -73,13 +74,19 @@ internal static partial class TestHelpers
         }
     }
 
-    /// <summary>The shared database behind a host whose email, WhatsApp and (with <paramref name="withModel"/>) model are stand-ins.</summary>
-    internal static ReportsHost ReportsHostOf(CustomWebApplicationFactory factory, bool withModel = false, string name = "reports", Dictionary<string, string>? settings = null)
-        => factory.GetOrAddHost(name + (withModel ? "-llm" : string.Empty), () =>
+    /// <summary>
+    /// The shared database behind a host whose email, WhatsApp and (with <paramref name="withModel"/>) model are stand-ins; with
+    /// <paramref name="withFaults"/>, its saves can be made to fail and its commands recorded.
+    /// </summary>
+    internal static ReportsHost ReportsHostOf(
+        CustomWebApplicationFactory factory, bool withModel = false, string name = "reports", Dictionary<string, string>? settings = null, bool withFaults = false)
+        => factory.GetOrAddHost(name + (withModel ? "-llm" : string.Empty) + (withFaults ? "-faults" : string.Empty), () =>
         {
             var email = new RecordingEmailSender();
             var whatsApp = new FakeMessageSender();
             var llm = withModel ? new ScriptedLlmClient() : null;
+            var faults = withFaults ? new SaveFaults() : null;
+            var commands = withFaults ? new CommandLog() : null;
             var host = factory.WithWebHostBuilder(builder =>
             {
                 builder.UseSetting(EncryptionKeySetting, TestEncryptionKey);
@@ -102,9 +109,14 @@ internal static partial class TestHelpers
                         services.RemoveAll<ILlmClient>();
                         services.AddSingleton<ILlmClient>(llm);
                     }
+
+                    if (faults is not null)
+                    {
+                        services.ConfigureDbContext<ApplicationDbContext>(o => o.AddInterceptors(faults, commands!));
+                    }
                 });
             });
-            return new ReportsHost(host, email, whatsApp, llm);
+            return new ReportsHost(host, email, whatsApp, llm, faults, commands);
         });
 
     internal static object DefinitionBody(

@@ -2,7 +2,9 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Conversia.API.Configuration;
 using Conversia.Domain.Enums;
+using Microsoft.Extensions.Configuration;
 using Conversia.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -257,6 +259,75 @@ public class WebhookEndpointTests
     }
 
     [Fact]
+    public async Task AChannelThatImportsItsHistory_AcceptsBodiesUpToTheHistoryLimit_WhileARegularChannelStill413s()
+    {
+        // A coexistence history chunk can be far over the regular limit, and a refused one is refused on every retry (never imported).
+        using var host = WebhookHost(_factory, new() { ["Webhooks:MaxBodyBytes"] = "1024", ["Webhooks:HistoryImportMaxBodyBytes"] = "4096" });
+        using var client = host.CreateClient();
+        using var importing = await StartChannelAsync(_factory, _client);
+        using var regular = await StartChannelAsync(_factory, _client);
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var channel = await db.WhatsAppChannels.IgnoreQueryFilters().SingleAsync(c => c.Id == importing.Channel.Id);
+            channel.EnableHistoryImport(importing.Tenant.Owner.UserId, DateTime.UtcNow, analyzeWithAi: false);
+            await db.SaveChangesAsync();
+        }
+
+        string Json(int size) => "{\"pad\":\"" + new string('x', size - 10) + "\"}";
+
+        using var history = await PostWebhookAsync(client, importing.Path, importing.Secret, Json(2000));
+        using var historyChunked = await PostWebhookAsync(client, importing.Path, importing.Secret, new UnknownLengthContent(Encoding.UTF8.GetBytes(Json(3000))));
+        using var overTheHistoryLimit = await PostWebhookAsync(client, importing.Path, importing.Secret, Json(5000));
+        using var regularBody = await PostWebhookAsync(client, regular.Path, regular.Secret, Json(2000));
+
+        Assert.Equal(HttpStatusCode.OK, history.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, historyChunked.StatusCode);
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, overTheHistoryLimit.StatusCode);
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, regularBody.StatusCode);
+        Assert.Equal(2, (await SnapshotOfAsync(importing)).Events.Count);
+        Assert.Empty((await SnapshotOfAsync(regular)).Events);
+    }
+
+    [Theory]
+    [InlineData("16777217")] // over the 16 MiB cap
+    [InlineData("2000")] // under the regular limit
+    [InlineData("lots")]
+    public void AnInvalidHistoryBodyLimit_FailsAtStartup_NamingTheKey(string value)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Webhooks:MaxBodyBytes"] = "4096",
+            ["Webhooks:HistoryImportMaxBodyBytes"] = value,
+        }).Build();
+
+        var error = Assert.Throws<InvalidOperationException>(() => WebhookOptionsValidator.GetValidatedEndpointOptions(configuration));
+        Assert.Contains("Webhooks:HistoryImportMaxBodyBytes", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheShippedSettings_WithOnlyARaisedRegularLimit_StillStart_AndHistoryChunksGetAtLeastThatLimit()
+    {
+        // An existing deployment that raised only Webhooks:MaxBodyBytes (allowed up to 16 MiB) must keep starting after the upgrade.
+        var configuration = new ConfigurationBuilder()
+            .AddJsonFile(Path.Combine(AppContext.BaseDirectory, "appsettings.json"), optional: false)
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Webhooks:MaxBodyBytes"] = "16777216" })
+            .Build();
+
+        var options = WebhookOptionsValidator.GetValidatedEndpointOptions(configuration);
+
+        Assert.Equal((16_777_216, 16_777_216), (options.MaxBodyBytesFor(historyImportEnabled: false), options.MaxBodyBytesFor(historyImportEnabled: true)));
+    }
+
+    [Fact]
+    public void ByDefault_RegularDeliveriesKeep1MiB_AndHistoryChunksGet8MiB()
+    {
+        var options = WebhookOptionsValidator.GetValidatedEndpointOptions(new ConfigurationBuilder().Build());
+
+        Assert.Equal((1_048_576, 8_388_608), (options.MaxBodyBytesFor(historyImportEnabled: false), options.MaxBodyBytesFor(historyImportEnabled: true)));
+    }
+
+    [Fact]
     public async Task AnOversizedBodyWithoutTheSecret_Is401_NotEvenRead()
     {
         using var host = WebhookHost(_factory, new() { ["Webhooks:MaxBodyBytes"] = "1024" });
@@ -269,7 +340,7 @@ public class WebhookEndpointTests
     }
 
     [Fact]
-    public async Task AnAddressThatFailsToAuthenticateTooOften_IsThrottledWith429AndRetryAfter_ButOthersAreNot()
+    public async Task AnAddressThatFailsToAuthenticateTooOften_IsThrottledWith429AndRetryAfter_ButItsAuthenticatedDeliveriesAreNot()
     {
         using var host = WebhookHost(_factory, new() { ["Webhooks:FailedAuthRateLimitPerMinute"] = "3" });
         using var client = host.CreateClient();
@@ -295,13 +366,18 @@ public class WebhookEndpointTests
         Assert.NotNull(throttled!.Headers.RetryAfter);
         Assert.Contains("webhook", (await ReadProblemJsonAsync(throttled)).Detail, StringComparison.OrdinalIgnoreCase);
 
-        // The blocked address is refused even with the right secret (it is not even authenticated)...
+        // The blocked address still delivers with the right secret: the block only ever refuses requests that fail to authenticate...
         var blockedRight = new HttpRequestMessage(HttpMethod.Post, f.Path) { Content = new StringContent(Dialog360Samples.InboundText(), Encoding.UTF8, "application/json") };
         blockedRight.Headers.Add("X-Webhook-Secret", f.Secret);
         blockedRight.Headers.Add(TestClientIp.HeaderName, junkAddress);
-        Assert.Equal(HttpStatusCode.TooManyRequests, (await client.SendAsync(blockedRight)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(blockedRight)).StatusCode);
 
-        // ...while another address delivers normally.
+        // ...a request that presents no secret at all is refused at once...
+        var bare = new HttpRequestMessage(HttpMethod.Post, f.Path) { Content = new StringContent(Dialog360Samples.InboundText(), Encoding.UTF8, "application/json") };
+        bare.Headers.Add(TestClientIp.HeaderName, junkAddress);
+        Assert.Equal(HttpStatusCode.TooManyRequests, (await client.SendAsync(bare)).StatusCode);
+
+        // ...and another address delivers normally.
         var other = new HttpRequestMessage(HttpMethod.Post, f.Path) { Content = new StringContent(Dialog360Samples.InboundText(), Encoding.UTF8, "application/json") };
         other.Headers.Add("X-Webhook-Secret", f.Secret);
         other.Headers.Add(TestClientIp.HeaderName, TestClientIp.Next());
@@ -334,6 +410,60 @@ public class WebhookEndpointTests
         // More successful deliveries than the junk budget (2) were fine; the channel's own budget (4) is what ends them.
         Assert.Equal([HttpStatusCode.OK, HttpStatusCode.OK, HttpStatusCode.OK, HttpStatusCode.OK, HttpStatusCode.TooManyRequests, HttpStatusCode.TooManyRequests], busyStatuses);
         Assert.Equal(HttpStatusCode.OK, await DeliverFromSharedAddress(quiet, 0)); // another channel behind the same address is not starved
+    }
+
+    [Fact]
+    public async Task OneChannelWithAWrongSecret_BehindTheProvidersSharedAddress_DoesNotBlockTheOtherChannelsDeliveries()
+    {
+        using var host = WebhookHost(_factory, new() { ["Webhooks:FailedAuthRateLimitPerMinute"] = "2" });
+        using var client = host.CreateClient();
+        using var misconfigured = await StartChannelAsync(_factory, _client);
+        using var healthy = await StartChannelAsync(_factory, _client);
+        var providerAddress = TestClientIp.Next(); // 360dialog sends every customer's webhooks from the same addresses
+
+        async Task<HttpStatusCode> SendFromProviderAsync(ChannelFixture f, string secret)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Post, f.Path) { Content = new StringContent(Dialog360Samples.InboundText($"wamid.SH-{Guid.NewGuid():N}"), Encoding.UTF8, "application/json") };
+            request.Headers.Add("X-Webhook-Secret", secret);
+            request.Headers.Add(TestClientIp.HeaderName, providerAddress);
+            return (await client.SendAsync(request)).StatusCode;
+        }
+
+        var failing = new List<HttpStatusCode>();
+        for (var i = 0; i < 3; i++)
+        {
+            failing.Add(await SendFromProviderAsync(misconfigured, "wrong"));
+        }
+
+        Assert.Equal([HttpStatusCode.Unauthorized, HttpStatusCode.Unauthorized, HttpStatusCode.TooManyRequests], failing);
+        Assert.Equal(HttpStatusCode.OK, await SendFromProviderAsync(healthy, healthy.Secret));
+        Assert.Equal(HttpStatusCode.OK, await SendFromProviderAsync(misconfigured, misconfigured.Secret)); // its secret fixed, it delivers at once
+        Assert.Equal(HttpStatusCode.TooManyRequests, await SendFromProviderAsync(misconfigured, "wrong")); // the junk is still throttled
+        Assert.Single((await SnapshotAsync(_factory.Services, healthy.TenantId)).Events);
+    }
+
+    // ---- Delivery receipts ---------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task AStatusOnlyDelivery_IsStoredReducedToItsCount_WithoutTheCustomersNumber_AndDeduplicatedByItsOriginalBody()
+    {
+        using var f = await NewChannelAsync();
+        var body = Dialog360Samples.StatusesOnly();
+        var anotherReceipt = body.Replace("\"read\"", "\"failed\"", StringComparison.Ordinal); // reduces to the same counts
+
+        await DeliverAsync(_client, f, body);
+        await DeliverAsync(_client, f, body); // the provider retries the same delivery
+        await DeliverAsync(_client, f, anotherReceipt);
+
+        var events = (await SnapshotOfAsync(f)).Events;
+        Assert.Equal(2, events.Count);
+        Assert.Contains(events, e => e.BodyHash.SequenceEqual(SHA256.HashData(Encoding.UTF8.GetBytes(body))));
+        Assert.Contains(events, e => e.BodyHash.SequenceEqual(SHA256.HashData(Encoding.UTF8.GetBytes(anotherReceipt))));
+        Assert.All(events, e =>
+        {
+            Assert.DoesNotContain(Dialog360Samples.CustomerWaId, e.RawPayload, StringComparison.Ordinal);
+            Assert.DoesNotContain("wamid", e.RawPayload, StringComparison.Ordinal);
+        });
     }
 
     // ---- Forwarded headers: off unless proxies are named --------------------------------------------------------

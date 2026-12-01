@@ -36,7 +36,7 @@ public sealed class ConversationQueries(ApplicationDbContext db) : IConversation
         return row is null ? null : ToItem(row);
     }
 
-    public async Task<ConversationDetailResponse?> GetDetailAsync(Guid id, CancellationToken cancellationToken = default)
+    public async Task<ConversationDetailResponse?> GetDetailAsync(Guid id, Guid? before, CancellationToken cancellationToken = default)
     {
         var row = await Project(Joined().Where(r => r.Conversation.Id == id)).FirstOrDefaultAsync(cancellationToken);
         if (row is null)
@@ -44,12 +44,35 @@ public sealed class ConversationQueries(ApplicationDbContext db) : IConversation
             return null;
         }
 
-        var rows = await db.Messages.AsNoTracking()
-            .Where(m => m.ConversationId == id)
-            .OrderBy(m => m.SentAt).ThenBy(m => m.CreatedAt).ThenBy(m => m.Id)
-            .Take(ConversationDetailResponse.MaxMessages)
+        var messagesOf = db.Messages.AsNoTracking().Where(m => m.ConversationId == id);
+        if (before is { } cursorId)
+        {
+            // The cursor must be a message of this conversation (the tenant filter applies too): anything else is the same "not found".
+            var cursor = await messagesOf.Where(m => m.Id == cursorId).Select(m => new { m.SentAt, m.CreatedAt, m.Id }).FirstOrDefaultAsync(cancellationToken);
+            if (cursor is null)
+            {
+                return null;
+            }
+
+            // Strictly older by the same tuple the chat is ordered by, so no message is skipped or shown twice between pages.
+            messagesOf = messagesOf.Where(m => m.SentAt < cursor.SentAt
+                || (m.SentAt == cursor.SentAt && (m.CreatedAt < cursor.CreatedAt || (m.CreatedAt == cursor.CreatedAt && m.Id.CompareTo(cursor.Id) < 0))));
+        }
+
+        // The newest messages, not the oldest: a long chat must still end with what was said last. Read newest first (one more than shown,
+        // to know whether older ones exist) and put back in time order here.
+        var rows = await messagesOf
+            .OrderByDescending(m => m.SentAt).ThenByDescending(m => m.CreatedAt).ThenByDescending(m => m.Id)
+            .Take(ConversationDetailResponse.MaxMessages + 1)
             .Select(m => new { m.Id, m.Direction, m.Type, m.Text, m.SentAt, m.TemplateName, m.TemplateCategory, m.MediaStatus, m.MediaContentType, m.MediaSizeBytes, m.IsImported })
             .ToListAsync(cancellationToken);
+        var hasOlder = rows.Count > ConversationDetailResponse.MaxMessages;
+        if (hasOlder)
+        {
+            rows.RemoveAt(rows.Count - 1);
+        }
+
+        rows.Reverse();
         var messages = rows.Select(m => new MessageResponse
         {
             Id = m.Id,
@@ -109,6 +132,7 @@ public sealed class ConversationQueries(ApplicationDbContext db) : IConversation
             IsSandbox = item.IsSandbox,
             Opportunity = item.Opportunity,
             Messages = messages,
+            HasOlderMessages = hasOlder,
         };
     }
 

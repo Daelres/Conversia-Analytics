@@ -189,6 +189,10 @@ public class MessageConfiguration : IEntityTypeConfiguration<Message>
         builder.HasIndex(m => m.MediaNextAttemptAt, "IX_Messages_MediaPending").HasFilter("\"MediaStatus\" = 'Pending'");
         builder.HasIndex(m => new { m.TenantId, m.MediaStoredAt }, "IX_Messages_MediaStored").HasFilter("\"MediaStatus\" = 'Stored'");
 
+        // The monitoring's failed downloads of the last 24 hours (docs/PLATFORM_ADMIN.md, "Monitoring"): only the failed ones, newest by their
+        // last change. One index serves both counts: the platform's (a range on UpdatedAt) and a company's (the same range, TenantId checked in the index).
+        builder.HasIndex(m => new { m.UpdatedAt, m.TenantId }, "IX_Messages_MediaFailed").HasFilter("\"MediaStatus\" = 'Failed'");
+
         // The message volume of a tenant over a period (and the foreign key to the tenant, which it serves as its first column).
         builder.HasIndex(m => new { m.TenantId, m.SentAt });
 
@@ -295,6 +299,11 @@ public class WebhookEventConfiguration : IEntityTypeConfiguration<WebhookEvent>
 
         // The platform's monitoring counts deliveries of the last 24 hours and 7 days across companies (docs/PLATFORM_ADMIN.md, "Monitoring").
         builder.HasIndex(e => e.ReceivedAt);
+
+        // The last delivery of each line (the messages summary, docs/WEBHOOKS.md): one backward step per line instead of every delivery.
+        // TenantId too: every read carries the tenant filter, so this index matches both equalities exactly and the planner never prefers walking
+        // the tenant's (TenantId, ReceivedAt) index backwards, which for a quiet line in a busy company reads most of its deliveries.
+        builder.HasIndex(e => new { e.ChannelId, e.TenantId, e.ReceivedAt }).IsDescending(false, false, true);
 
         builder.HasOne<Tenant>().WithMany().HasForeignKey(e => e.TenantId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne<WhatsAppChannel>().WithMany().HasForeignKey(e => e.ChannelId).OnDelete(DeleteBehavior.Restrict);
