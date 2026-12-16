@@ -16,8 +16,6 @@ ExecStopPost=/opt/conversia/bin/alert.sh %n
 # Parameter Store, the role credentials or the network may not be ready right after a reboot: keep trying.
 Restart=on-failure
 RestartSec=120
-PrivateTmp=yes
-ProtectHome=yes
 
 [Install]
 WantedBy=multi-user.target

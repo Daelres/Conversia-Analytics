@@ -43,11 +43,12 @@ bucket="$(output BucketName)"; instance="$(output InstanceId)"
 [ -n "$bucket" ] && [ "$bucket" != None ] || die "stack $stack has no BucketName output"
 [ -n "$instance" ] && [ "$instance" != None ] || die "stack $stack has no InstanceId output"
 
+# AWS-RunShellScript runs its lines with sh (dash on Ubuntu, which has no `pipefail`): the script is handed to bash.
 run_on_host() { # run_on_host "<shell command>"
   local id status
   id="$(aws ssm send-command --instance-ids "$instance" --document-name AWS-RunShellScript \
     --comment "conversia release" --timeout-seconds 1800 \
-    --parameters "$(jq -n --arg c "$1" '{commands: ["set -euo pipefail", $c], executionTimeout: ["1800"]}')" \
+    --parameters "$(jq -n --arg c "$1" '{commands: ["bash -euo pipefail <<'"'"'CONVERSIA_EOF'"'"'\n" + $c + "\nCONVERSIA_EOF"], executionTimeout: ["1800"]}')" \
     --query Command.CommandId --output text)"
   echo "release: Run Command $id started"
   # Poll until a final status: a first install (docker load) takes several minutes, longer than `aws ssm wait` waits.
