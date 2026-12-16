@@ -168,8 +168,8 @@ services:
       Email__Smtp__Password: ${EMAIL_SMTP_PASSWORD:-}
     volumes:
       - api-media:/var/lib/conversia/media
-    tmpfs:
-      - /tmp:rw,nosuid,nodev,size=64m
+      # Disk-backed temp space: uploads of up to 100 MiB are buffered here, and a RAM tmpfs would count against the memory limit.
+      - api-tmp:/tmp
     networks: [back, data, egress]
     mem_limit: 512m
     pids_limit: 512
@@ -194,8 +194,7 @@ services:
     # Data Protection keys (the image sets DataProtection__KeysPath=/keys): sign-in cookies survive a restart.
     volumes:
       - web-keys:/keys
-    tmpfs:
-      - /tmp:rw,nosuid,nodev,size=64m
+      - web-tmp:/tmp
     networks: [back]
     mem_limit: 448m
     pids_limit: 512
@@ -218,5 +217,7 @@ volumes:
   postgres-data:
   web-keys:
   api-media:
+  api-tmp:
+  web-tmp:
   caddy-data:
   caddy-config:

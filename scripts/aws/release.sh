@@ -32,6 +32,10 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "$stack" ] || die "pass --stack (the CloudFormation stack name)"
+# --redeploy only restarts what is installed: combining it with a build option would look successful and do something else.
+if [ "$redeploy" = true ] && { [ -n "$tag" ] || [ "$deploy" = false ]; }; then
+  die "--redeploy cannot be combined with --tag or --no-deploy (it restarts the installed release; to install another tag run install.sh on the host, see docs/AWS.md)"
+fi
 [ -n "$region" ] || die "pass --region (or set AWS_REGION)"
 for tool in aws jq tar gzip; do command -v "$tool" >/dev/null || die "$tool is required"; done
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
