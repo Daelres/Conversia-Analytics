@@ -280,3 +280,15 @@ Formato: fecha, decisión, razón. Las decisiones abiertas se listan al final.
   distintas) antes de pasar a una persona, y el conteo vuelve a cero cuando entiende.
 - **Guardia**: solo se omite para cortesía pura o preguntas del catálogo; queja o pedido de persona pasan a un asesor desde una confianza de
   0,4 (configurable), o antes si el propio mensaje lo dice.
+
+### Despliegue en AWS para el MVP (2026-12-15)
+
+- **Un solo servidor**: EC2 t4g.small (ARM, cifrada) con Docker Compose (PostgreSQL, migrador, API, Web y Caddy). Cabe en el plan gratuito de AWS (6 meses, USD 200 de créditos), que no cobra: al terminar el plazo o los créditos la cuenta se suspende. Por eso se pasa al plan de pago **antes del día 180** (meta: mes 5). AWS Amplify se descartó: no soporta .NET ni Blazor.
+- **Una sola fuente de configuración**: todo lo que depende del entorno, dominios incluidos, vive como `SecureString` en Parameter Store (`/conversia/prod/*`); no hay `.env` en el servidor ni valores en el repositorio. Cambiar de dominio es `put-secrets.sh --set APP_DOMAIN` más un redespliegue.
+- **Sin SSH**: acceso por Session Manager, despliegue por Run Command con un paquete verificado por SHA-256. Las imágenes se construyen en la máquina del desarrollador (arm64) y viajan en el paquete; el servidor no descarga nada de internet.
+- **Superficie mínima**: Caddy es lo único expuesto (80 y 443); el dominio de la API solo deja pasar `POST /api/webhooks/360dialog/*` y `POST /api/billing/wompi/events`; redes aisladas (PostgreSQL y Web sin internet), contenedores de solo lectura sin capacidades, IMDSv2 con un solo salto.
+- **Multimedia local** (cifrada) en lugar de S3: es una sola instancia; el almacén S3 queda para cuando haya más de una. PostgreSQL en el mismo servidor con respaldos cifrados cada 3 horas a S3; al pasar al plan de pago y tener clientes reales, se mueve a RDS.
+- **360dialog**: cuenta directa con licencia Regular por número (sin plan de partner, que cuesta una cuota mensual fija). Meta directo como Tech Provider queda como camino de costos variables a más largo plazo.
+- **Riesgo aceptado**: sin alta disponibilidad y con hasta 3 horas de datos perdibles ante una falla del disco; documentado en `docs/AWS.md`.
+- **Revisión de seguridad independiente (2026-12-15)**: un revisor externo encontró 15 hallazgos y se corrigieron 14 (el 15.º, la base de datos con superusuario, se acepta y documenta hasta pasar a RDS). Los más relevantes: los datos viven en un volumen EBS aparte con protección contra reemplazo y borrado de la pila (la imagen de Ubuntu queda fija), el rol del servidor solo puede leer sus propios parámetros, los respaldos se cifran con `age` hacia una clave pública cuya parte privada nunca está en AWS y solo valen si tienen su archivo `.ok`, y el servidor solo exporta los nombres de `deploy/aws/allowed-values.txt`.
+
