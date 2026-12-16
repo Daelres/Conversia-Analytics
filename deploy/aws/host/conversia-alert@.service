@@ -1,0 +1,6 @@
+[Unit]
+Description=Alert that %i failed
+
+[Service]
+Type=oneshot
+ExecStart=/opt/conversia/bin/alert.sh %i

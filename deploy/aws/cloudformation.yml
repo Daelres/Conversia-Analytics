@@ -1,0 +1,452 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Conversia single-host deployment (MVP): one encrypted EC2 instance (Ubuntu 24.04, ARM) with no SSH, a private
+  encrypted S3 bucket for releases and backups, an Elastic IP and an IAM role that can only read this deployment's
+  secrets, a separate encrypted data volume and e-mail alerts. See docs/AWS.md.
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC of the instance (the default VPC is fine).
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: A public subnet of that VPC (it needs a route to an internet gateway).
+  InstanceType:
+    Type: String
+    Default: t4g.small
+    AllowedValues: [t4g.small, t4g.medium, t4g.large]
+    Description: ARM (the images are built for linux/arm64). t4g.small (2 GiB) is the smallest size the stack fits in.
+  RootVolumeGiB:
+    Type: Number
+    Default: 12
+    MinValue: 10
+    MaxValue: 100
+    Description: Encrypted gp3 root volume (operating system only; it is disposable).
+  DataVolumeGiB:
+    Type: Number
+    Default: 20
+    MinValue: 10
+    MaxValue: 500
+    Description: >-
+      Encrypted gp3 data volume (Docker data: database, media, certificates). It is a separate volume that survives
+      the instance and is snapshotted if the stack is deleted.
+  AlertEmail:
+    Type: String
+    AllowedPattern: ^[^@\s]+@[^@\s]+\.[^@\s]+$
+    Description: Receives the alerts (a failed service or backup, a failed host check). AWS sends a confirmation message first.
+  SecretsPrefix:
+    Type: String
+    Default: /conversia/prod
+    AllowedPattern: ^/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$
+    Description: Parameter Store path that holds every deployment value (no trailing slash). See scripts/aws/put-secrets.sh.
+  UbuntuAmiId:
+    Type: AWS::EC2::Image::Id
+    Description: >-
+      Ubuntu 24.04 arm64 image id, pinned on purpose: a new image id would replace the instance. Look it up once with
+      aws ssm get-parameter --name /aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id
+      and keep passing the same value on every update.
+
+Resources:
+  # ---------------------------------------------------------------- storage (releases + backups)
+  DataBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub conversia-${AWS::AccountId}-${AWS::Region}-data
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-backups
+            Status: Enabled
+            Prefix: backups/
+            ExpirationInDays: 35
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 35
+          - Id: expire-releases
+            Status: Enabled
+            Prefix: releases/
+            ExpirationInDays: 45
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 7
+          - Id: abort-incomplete-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 2
+
+  DataBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref DataBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt DataBucket.Arn
+              - !Sub ${DataBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  # ---------------------------------------------------------------- alerts
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlertEmail
+
+  AlertTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics: [!Ref AlertTopic]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: CloudWatchAlarmsOfThisAccount
+            Effect: Allow
+            Principal:
+              Service: cloudwatch.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref AlertTopic
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+
+  # ---------------------------------------------------------------- identity of the instance
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      # Session Manager (shell access without SSH) and the Run Command used by scripts/aws/release.sh.
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: conversia-runtime
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadOwnSecretsOnly
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                  - ssm:GetParametersByPath
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SecretsPrefix}
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SecretsPrefix}/*
+              # The managed policy above allows reading any parameter of the account; this explicit deny wins over it, so a
+              # compromised host cannot read other environments' secrets (a later staging, CI tokens...).
+              - Sid: DenyEveryOtherParameter
+                Effect: Deny
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                  - ssm:GetParametersByPath
+                  - ssm:GetParameterHistory
+                NotResource:
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SecretsPrefix}
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SecretsPrefix}/*
+              - Sid: DecryptSecretsThroughSsmOnly
+                Effect: Allow
+                Action: kms:Decrypt
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub ssm.${AWS::Region}.amazonaws.com
+              - Sid: ReadReleases
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub ${DataBucket.Arn}/releases/*
+              # Write-only on backups: a compromised host can add backups but cannot delete or read them back.
+              - Sid: WriteBackups
+                Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:AbortMultipartUpload
+                Resource: !Sub ${DataBucket.Arn}/backups/*
+              - Sid: SendAlerts
+                Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref AlertTopic
+              - Sid: ListBackupsPrefix
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt DataBucket.Arn
+                Condition:
+                  StringLike:
+                    s3:prefix: ["backups/*"]
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref InstanceRole]
+
+  # ---------------------------------------------------------------- network
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Conversia host. HTTPS and HTTP (certificate challenge and redirect) in; no SSH.
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: "HTTPS" }
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0, Description: "HTTP (ACME challenge, redirect to HTTPS)" }
+      # Egress is limited to what the host needs. DNS, time sync and instance metadata are not filtered by security groups.
+      SecurityGroupEgress:
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: "HTTPS (AWS APIs, 360dialog, Wompi, Anthropic, ACME)" }
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0, Description: "HTTP (OS package mirrors)" }
+        - { IpProtocol: tcp, FromPort: 587, ToPort: 587, CidrIp: 0.0.0.0/0, Description: "SMTP with STARTTLS (manager report emails)" }
+        - { IpProtocol: tcp, FromPort: 465, ToPort: 465, CidrIp: 0.0.0.0/0, Description: "SMTP over TLS (manager report emails)" }
+
+  # ---------------------------------------------------------------- the host
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref UbuntuAmiId
+        InstanceType: !Ref InstanceType
+        IamInstanceProfile:
+          Arn: !GetAtt InstanceProfile.Arn
+        # IMDSv2 only, and one network hop: a process inside a container cannot reach the instance metadata (and so
+        # cannot steal the role credentials), even if the application is exploited (SSRF).
+        MetadataOptions:
+          HttpTokens: required
+          HttpPutResponseHopLimit: 1
+          HttpEndpoint: enabled
+          InstanceMetadataTags: disabled
+        BlockDeviceMappings:
+          - DeviceName: /dev/sda1
+            Ebs:
+              VolumeSize: !Ref RootVolumeGiB
+              VolumeType: gp3
+              Encrypted: true
+              DeleteOnTermination: true
+        # Deleting the instance needs two steps on purpose (disable this, then delete).
+        DisableApiTermination: true
+        Monitoring:
+          Enabled: false
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            set -euo pipefail
+            exec > >(tee -a /var/log/conversia-bootstrap.log) 2>&1
+            export DEBIAN_FRONTEND=noninteractive
+
+            # The Elastic IP is attached after the instance starts: wait until the internet is reachable.
+            for i in $(seq 1 60); do
+              curl -fsS -o /dev/null --max-time 5 https://archive.ubuntu.com/ && break
+              sleep 5
+            done
+
+            # The data volume is attached by CloudFormation after the instance exists: wait for the extra disk, format it
+            # only when it is blank (a recovered volume keeps its data) and mount it.
+            root_disk="/dev/$(lsblk -no PKNAME "$(findmnt -no SOURCE /)")"
+            data_dev=""
+            for i in $(seq 1 120); do
+              for d in $(lsblk -dpno NAME,TYPE | awk '$2=="disk"{print $1}'); do
+                if [ "$d" != "$root_disk" ]; then data_dev="$d"; break; fi
+              done
+              [ -n "$data_dev" ] && break
+              sleep 5
+            done
+            [ -n "$data_dev" ] || { echo "the data volume never appeared" >&2; exit 1; }
+            # blkid exits 2 only when it found no signature at all: any other result must not trigger a format.
+            probe=0; blkid -p "$data_dev" >/dev/null 2>&1 || probe=$?
+            if [ "$probe" -eq 2 ]; then mkfs.ext4 -q -L conversia-data "$data_dev"; fi
+            mkdir -p /srv/conversia
+            grep -q 'LABEL=conversia-data' /etc/fstab || echo 'LABEL=conversia-data /srv/conversia ext4 defaults,nofail 0 2' >> /etc/fstab
+            systemctl daemon-reload
+            mount /srv/conversia
+            chmod 0755 /srv/conversia
+
+            # Docker must never start before the data disk is mounted, or it would create a new, empty data-root on the
+            # root disk (the mount keeps `nofail` so a missing disk leaves the host reachable instead of in emergency mode).
+            mkdir -p /etc/systemd/system/docker.service.d
+            cat > /etc/systemd/system/docker.service.d/10-conversia-data.conf <<'UNIT'
+            [Unit]
+            RequiresMountsFor=/srv/conversia
+            UNIT
+            systemctl daemon-reload
+
+            # Docker daemon (configured before it is installed): its data lives on the data volume, logs are bounded,
+            # no privilege gain inside containers, no userland proxy.
+            mkdir -p /etc/docker
+            cat > /etc/docker/daemon.json <<'JSON'
+            {
+              "data-root": "/srv/conversia/docker",
+              "log-driver": "json-file",
+              "log-opts": { "max-size": "10m", "max-file": "3" },
+              "live-restore": true,
+              "userland-proxy": false,
+              "no-new-privileges": true
+            }
+            JSON
+
+            apt-get update -y
+            apt-get install -y --no-install-recommends docker.io docker-compose-v2 jq age unattended-upgrades ca-certificates curl
+            snap install aws-cli --classic
+            # Updates of the AWS CLI are part of a release, not an unattended background refresh.
+            snap refresh --hold=forever aws-cli
+            systemctl enable docker
+            systemctl restart docker
+
+            # Swap: the 2 GiB host runs PostgreSQL, the API and the Web together.
+            if ! swapon --show | grep -q /swapfile; then
+              fallocate -l 2G /swapfile
+              chmod 600 /swapfile
+              mkswap /swapfile
+              swapon /swapfile
+              echo '/swapfile none swap sw 0 0' >> /etc/fstab
+            fi
+            printf 'vm.swappiness=10\n' > /etc/sysctl.d/90-conversia.conf
+            sysctl --system >/dev/null
+
+            # Security updates install themselves; the host reboots at 03:00 America/Bogota when one needs it.
+            cat > /etc/apt/apt.conf.d/20auto-upgrades <<'APT'
+            APT::Periodic::Update-Package-Lists "1";
+            APT::Periodic::Unattended-Upgrade "1";
+            APT
+            cat > /etc/apt/apt.conf.d/52conversia-upgrades <<'APT'
+            Unattended-Upgrade::Automatic-Reboot "true";
+            Unattended-Upgrade::Automatic-Reboot-Time "08:00";
+            Unattended-Upgrade::Remove-Unused-Dependencies "true";
+            APT
+
+            # No SSH at all: access is Session Manager (IAM-authenticated).
+            systemctl disable --now ssh.socket ssh.service 2>/dev/null || true
+            systemctl mask ssh.socket ssh.service 2>/dev/null || true
+
+            # Non-secret host settings; every deployment value lives in Parameter Store (scripts/aws/put-secrets.sh).
+            mkdir -p /etc/conversia /opt/conversia/bin /opt/conversia/releases
+            cat > /etc/conversia/host.env <<'ENV'
+            AWS_REGION=${AWS::Region}
+            AWS_DEFAULT_REGION=${AWS::Region}
+            CONVERSIA_SECRETS_PREFIX=${SecretsPrefix}
+            CONVERSIA_BUCKET=${DataBucket}
+            CONVERSIA_ALERT_TOPIC=${AlertTopic}
+            ENV
+            chmod 0644 /etc/conversia/host.env
+            chmod 0755 /opt/conversia /opt/conversia/bin /opt/conversia/releases
+            touch /var/lib/conversia-bootstrap.done
+
+  Instance:
+    Type: AWS::EC2::Instance
+    Properties:
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplate
+        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+      SubnetId: !Ref SubnetId
+      SecurityGroupIds: [!Ref SecurityGroup]
+      Tags:
+        - { Key: Name, Value: conversia }
+
+  ElasticIp:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      Tags:
+        - { Key: Name, Value: conversia }
+
+  ElasticIpAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      AllocationId: !GetAtt ElasticIp.AllocationId
+      InstanceId: !Ref Instance
+
+  # The data (database, media, certificates) lives here, not on the root disk: replacing or deleting the instance does not
+  # delete it, and deleting the stack leaves a final snapshot.
+  DataVolume:
+    Type: AWS::EC2::Volume
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      AvailabilityZone: !GetAtt Instance.AvailabilityZone
+      Size: !Ref DataVolumeGiB
+      VolumeType: gp3
+      Encrypted: true
+      Tags:
+        - { Key: Name, Value: conversia-data }
+
+  DataVolumeAttachment:
+    Type: AWS::EC2::VolumeAttachment
+    Properties:
+      InstanceId: !Ref Instance
+      VolumeId: !Ref DataVolume
+      Device: /dev/sdf
+
+  # Notify-only: a failing instance check (OS level) is reported, not acted on automatically.
+  InstanceCheckAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The Conversia instance fails its instance status check.
+      Namespace: AWS/EC2
+      MetricName: StatusCheckFailed_Instance
+      Dimensions:
+        - { Name: InstanceId, Value: !Ref Instance }
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 3
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlertTopic
+
+  # Replaces the instance on new hardware when the underlying host fails (the disk and the Elastic IP are kept).
+  RecoveryAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Recover the Conversia instance when the AWS system status check fails.
+      Namespace: AWS/EC2
+      MetricName: StatusCheckFailed_System
+      Dimensions:
+        - { Name: InstanceId, Value: !Ref Instance }
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Sub arn:${AWS::Partition}:automate:${AWS::Region}:ec2:recover
+        - !Ref AlertTopic
+
+Outputs:
+  InstanceId:
+    Value: !Ref Instance
+    Description: Open a shell with `aws ssm start-session --target <this id>`.
+  ElasticIp:
+    Value: !Ref ElasticIp
+    Description: Point the A records of the app and API domains here.
+  AlertTopicArn:
+    Value: !Ref AlertTopic
+    Description: Alerts go here (confirm the e-mail subscription AWS sends).
+  BucketName:
+    Value: !Ref DataBucket
+    Description: Releases and backups.
+  SecretsPrefix:
+    Value: !Ref SecretsPrefix
+    Description: Parameter Store path of every deployment value.

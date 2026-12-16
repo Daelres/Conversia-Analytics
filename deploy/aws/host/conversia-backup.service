@@ -1,0 +1,10 @@
+[Unit]
+Description=Conversia backup to S3
+After=conversia.service
+OnFailure=conversia-alert@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/conversia/bin/backup.sh
+PrivateTmp=yes
+ProtectHome=yes

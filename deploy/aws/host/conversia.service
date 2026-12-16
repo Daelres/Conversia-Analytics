@@ -1,0 +1,23 @@
+[Unit]
+Description=Conversia stack (docker compose)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=600
+ExecStart=/opt/conversia/bin/compose.sh up --detach --remove-orphans --wait --wait-timeout 420
+ExecStop=/opt/conversia/bin/compose.sh stop --timeout 30
+# With endless restarts the unit never reaches the failed state, so OnFailure= would never fire: alert from here instead.
+ExecStopPost=/opt/conversia/bin/alert.sh %n
+# Parameter Store, the role credentials or the network may not be ready right after a reboot: keep trying.
+Restart=on-failure
+RestartSec=120
+PrivateTmp=yes
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

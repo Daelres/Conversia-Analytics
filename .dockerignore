@@ -40,3 +40,6 @@ pack
 **/Dockerfile*
 **/.dockerignore
 docker-compose*.yml
+
+# Deployment assets (docs/AWS.md): never part of an image build context
+deploy
