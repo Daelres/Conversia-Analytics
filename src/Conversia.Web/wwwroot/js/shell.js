@@ -178,7 +178,7 @@
         event.preventDefault();
         var attachmentForm = document.getElementById(fileInput.getAttribute("form") || "attachment-form");
         if (attachmentForm) {
-          var captionInput = attachmentForm.querySelector("[data-attachment-caption]");
+          var captionInput = attachmentForm.elements && attachmentForm.elements.namedItem("caption");
           var textarea = box.querySelector("textarea");
           if (captionInput) {
             captionInput.value = textarea ? textarea.value : "";

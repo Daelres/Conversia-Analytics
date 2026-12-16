@@ -517,8 +517,9 @@ In the Web, the conversation page integrates attachment sending into the single 
 picker sits inside the message box toolbar (`form="attachment-form"`, pointing to a sibling multipart form at
 `/conversaciones/{id}/adjuntar` with antiforgery and `Media`'s size limit). With JavaScript, picking a file shows a chip with its local
 name and a "Quitar" button, switches the textarea limit to 1024 characters as the caption, and submits the attachment form when the
-composer's send button is clicked; without JavaScript, an extra "Enviar archivo" submit button next to the picker sends the file with an
-empty caption. The endpoint forwards the file **without its name** and redirects back with a fixed notice (`?adjunto=enviado` or the
+composer's send button is clicked; without JavaScript, the picker comes with its own caption field (`attachment-caption`, up to 1024 characters) and an
+"Enviar archivo" button that sends the file with that caption, while "Enviar mensaje" sends only the text (a note says so). The caption
+field lives in the toolbar with `form="attachment-form"` and is hidden, still holding the text, when the script is on. The endpoint forwards the file **without its name** and redirects back with a fixed notice (`?adjunto=enviado` or the
 refusal's code, worded by `SendFailure`) shown at the top of the same composer card.
 
 **Sandbox mode:** the internal media client (`SandboxMediaClient`) uploads and sends nothing: the copy is stored locally and the message

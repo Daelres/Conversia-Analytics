@@ -1397,7 +1397,15 @@ a.card--link:hover {
   white-space: nowrap;
 }
 
-.js .composer__nojs-submit {
+/* Without JavaScript the file has its own caption field and send button; with it the single send button does both. */
+.composer__nojs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
+}
+
+.js .composer__nojs {
   display: none;
 }
 

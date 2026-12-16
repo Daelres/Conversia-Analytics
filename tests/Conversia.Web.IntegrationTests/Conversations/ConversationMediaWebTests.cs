@@ -260,6 +260,22 @@ public class ConversationMediaWebTests
     }
 
     [Fact]
+    public async Task WithoutJavaScript_TheFileHasItsOwnCaptionField_AndTheMessageButtonSaysItSendsOnlyText()
+    {
+        using var harness = With();
+
+        var page = await harness.OpenAsync($"/conversaciones/{Open}");
+
+        var composer = Assert.Single(page.Select("[data-testid=composer]"));
+        var captions = composer.QuerySelectorAll("input[name=caption]");
+        var caption = Assert.Single(captions);
+        Assert.Equal("attachment-form", caption.GetAttribute("form"));
+        Assert.Equal("1024", caption.GetAttribute("maxlength"));
+        Assert.Equal("attachment-form", composer.QuerySelector("[data-testid=attachment-submit]")!.GetAttribute("form"));
+        Assert.Contains("solo el texto", composer.TextContent);
+    }
+
+    [Fact]
     public async Task InAClosed24HourWindow_TheFileInputIsNotRendered()
     {
         using var harness = ConversationsHarness.Create(configure: stub => stub.WindowOpen = false);

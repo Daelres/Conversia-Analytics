@@ -98,9 +98,15 @@
                                             <span class="composer__chip-name" data-attachment-name></span>
                                             <button type="button" class="composer__chip-clear" data-attachment-clear aria-label="Quitar archivo">Quitar</button>
                                         </span>
-                                        <button type="submit" class="btn btn--secondary btn--sm composer__nojs-submit" form="attachment-form" data-testid="attachment-submit">
-                                            <Icon Name="link" Class="icon--sm" />Enviar archivo
-                                        </button>
+                                        <div class="composer__nojs">
+                                            <label class="field__label" for="attachment-caption">Pie de foto del archivo (opcional)</label>
+                                            <input id="attachment-caption" class="input" type="text" name="caption" maxlength="1024" form="attachment-form"
+                                                   autocomplete="off" data-attachment-caption data-testid="attachment-caption" />
+                                            <p class="field__hint">Sin JavaScript, «Enviar archivo» envía el archivo con este pie de foto y «Enviar mensaje» envía solo el texto de arriba.</p>
+                                            <button type="submit" class="btn btn--secondary btn--sm composer__nojs-submit" form="attachment-form" data-testid="attachment-submit">
+                                                <Icon Name="link" Class="icon--sm" />Enviar archivo
+                                            </button>
+                                        </div>
                                     }
                                 </div>
                                 <div class="composer__actions">
@@ -122,7 +128,6 @@
                 <div data-testid="attachment-composer">
                     <form id="attachment-form" method="post" action="@($"/conversaciones/{ConversationId}/adjuntar")" enctype="multipart/form-data" data-testid="attachment-form" data-submit-once>
                         <AntiforgeryToken />
-                        <input type="hidden" name="caption" value="" data-attachment-caption />
                     </form>
                 </div>
             }
