@@ -57,7 +57,7 @@ public class MessageComposerTests
         Assert.Equal("0 / 4096 caracteres", composer.QuerySelector("[data-testid=composer-count]")!.Plain().Trim());
         Assert.NotNull(composer.QuerySelector(area.GetAttribute("data-char-count")!)); // the script updates the number it points at
         Assert.True(ComposerForm(page).HasAttribute("data-submit-once")); // the script disables the button while the form is on its way
-        Assert.Contains("Enviar mensaje", Assert.Single(ComposerForm(page).QuerySelectorAll("button[type=submit]")).Plain());
+        Assert.Contains("Enviar mensaje", Assert.Single(ComposerForm(page).QuerySelectorAll("button[type=submit][data-testid=composer-submit]")).Plain());
         Assert.False(ComposerForm(page).ClosestHidden());
         Assert.Null(composer.QuerySelector("[data-testid=composer-unavailable]"));
         Assert.Null(composer.QuerySelector("[data-testid=composer-sandbox-note]")); // a production line
@@ -380,7 +380,7 @@ public class MessageComposerTests
         var page = (await harness.OpenAsync(Url(Open))).ShouldBe(HttpStatusCode.OK);
 
         Assert.Equal("Available", Composer(page).GetAttribute("data-state"));
-        Assert.Single(ComposerForm(page).QuerySelectorAll("button[type=submit]"));
+        Assert.Single(ComposerForm(page).QuerySelectorAll("button[type=submit][data-testid=composer-submit]"));
         Assert.Contains("25 solicitudes en total", Composer(page).QuerySelector("[data-testid=composer-sandbox-note]")!.Plain()); // the conversation itself says it
         Assert.Empty(page.Select(ErrorCodeAssertions.Selector));
     }

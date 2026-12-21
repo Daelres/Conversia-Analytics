@@ -1,10 +1,17 @@
-@* Writes one plain-text WhatsApp message into a conversation. Self-contained: it owns the form, its counter and every state in which it
-   is not offered; the page decides the state and makes the call. A person sends each message: nothing here is automatic.
-   With Customer it is the second composer of a sandbox conversation (docs/SANDBOX.md): the same form, written "as the customer". The page
-   wraps that one in a FormMappingScope, so the two forms of the page never read each other's post. *@
+@using Conversia.Web.Services
+@* Writes one plain-text WhatsApp message (or, with an attached file, an image or document with an optional caption) into a conversation.
+   Self-contained: it owns the form, its counter, the sibling multipart attachment form, and every state in which it is not offered; the page
+   decides the state and makes the call. A person sends each message: nothing here is automatic.
+   With Customer it is the second composer of a sandbox conversation (docs/SANDBOX.md): the same form, written "as the customer", plus the
+   synthetic attachment form below it. The page wraps that one in a FormMappingScope, so the two forms of the page never read each other's post. *@
 <Card Title="@Title" Subtitle="@Subtitle"
       IconName="@(Customer ? "user" : "message")" id="@Prefix("redactar")" data-testid="@Prefix("composer")" data-state="@State.Availability.ToString()" hidden="@(State.Availability == ComposerAvailability.Unknown)">
     <div class="stack">
+        @if (!Customer && Notice is { } notice)
+        {
+            <Alert Kind="@(Sent ? AlertKind.Success : AlertKind.Danger)" data-testid="attachment-notice">@notice</Alert>
+        }
+
         @if (State.Reason is { } reason)
         {
             <Alert Kind="AlertKind.Info" data-testid="@Prefix("composer-unavailable")">@reason</Alert>
@@ -51,21 +58,94 @@
             <EditForm Model="Input" FormName="@FormName" OnValidSubmit="SubmitAsync" OnInvalidSubmit="InvalidAsync" method="post" class="form" data-testid="@Prefix("composer-form")" data-submit-once>
                 <DataAnnotationsValidator />
                 <input type="hidden" name="@($"{nameof(Input)}.{nameof(SendMessageInput.SubmissionId)}")" value="@SubmissionId" />
-                <FormField TValue="string" For="() => Input.Text" Id="@Prefix("composer-text")" Label="@(Customer ? "Mensaje del cliente" : "Mensaje")" ApiErrors="ApiErrors"
-                           Hint="@(Customer ? "Texto sin formato. Entra a Conversia como si el cliente lo hubiera escrito por WhatsApp." : "Texto sin formato. Revisa el mensaje antes de enviarlo: no se puede deshacer.")" Context="field">
-                    <InputTextArea id="@Prefix("composer-text")" class="input" rows="@(Customer ? 3 : 4)" maxlength="@SendMessageInput.MaxLength" data-char-count="@($"#{Prefix("composer-count-value")}")"
-                                   data-typing-url="@(Customer || TypingUrl is null ? null : TypingUrl)"
-                                   name="@($"{nameof(Input)}.{nameof(SendMessageInput.Text)}")" @bind-Value="Input.Text" @attributes="field" />
-                </FormField>
-                <p class="composer__count" data-testid="@Prefix("composer-count")"><span id="@Prefix("composer-count-value")">@Input.Length</span> / @SendMessageInput.MaxLength caracteres</p>
-                <ApiFieldErrors Errors="ApiErrors" KnownFields="@(["Text"])" />
-                <div class="form-actions">
-                    @if (State.CanSend)
-                    {
-                        <button type="submit" class="@(Customer ? "btn btn--secondary" : "btn btn--primary")" data-testid="@Prefix("composer-submit")"><Icon Name="@(Customer ? "user" : "message")" />@(Customer ? "Enviar como cliente" : "Enviar mensaje")</button>
-                    }
-                </div>
+                @if (Customer)
+                {
+                    <FormField TValue="string" For="() => Input.Text" Id="@Prefix("composer-text")" Label="Mensaje del cliente" ApiErrors="ApiErrors"
+                               Hint="Texto sin formato. Entra a Conversia como si el cliente lo hubiera escrito por WhatsApp." Context="field">
+                        <InputTextArea id="@Prefix("composer-text")" class="input" rows="3" maxlength="@SendMessageInput.MaxLength" data-char-count="@($"#{Prefix("composer-count-value")}")"
+                                       name="@($"{nameof(Input)}.{nameof(SendMessageInput.Text)}")" @bind-Value="Input.Text" @attributes="field" />
+                    </FormField>
+                    <p class="composer__count" data-testid="@Prefix("composer-count")"><span id="@Prefix("composer-count-value")">@Input.Length</span> / @SendMessageInput.MaxLength caracteres</p>
+                    <ApiFieldErrors Errors="ApiErrors" KnownFields="@(["Text"])" />
+                    <div class="form-actions">
+                        @if (State.CanSend)
+                        {
+                            <button type="submit" class="btn btn--secondary" data-testid="@Prefix("composer-submit")"><Icon Name="user" />Enviar como cliente</button>
+                        }
+                    </div>
+                }
+                else
+                {
+                    <FormField TValue="string" For="() => Input.Text" Id="composer-text" Label="Mensaje" ApiErrors="ApiErrors"
+                               Hint="Texto sin formato. Revisa el mensaje antes de enviarlo: no se puede deshacer." Context="field">
+                        <div class="composer__box" data-composer-box>
+                            <InputTextArea id="composer-text" class="input composer__textarea" rows="4" maxlength="@SendMessageInput.MaxLength" data-char-count="#composer-count-value"
+                                           data-maxlength-text="@SendMessageInput.MaxLength" data-maxlength-caption="1024"
+                                           data-typing-url="@TypingUrl"
+                                           name="@($"{nameof(Input)}.{nameof(SendMessageInput.Text)}")" @bind-Value="Input.Text" @attributes="field" />
+                            <div class="composer__toolbar">
+                                <div class="composer__tools">
+                                    @if (AttachmentsOffered)
+                                    {
+                                        <label class="btn btn--ghost btn--sm composer__attach" for="attachment-file"
+                                               title="Imagen JPEG o PNG (hasta 5 MB) o documento PDF, de Office o de texto (hasta 100 MB).">
+                                            <Icon Name="link" Class="icon--sm" />
+                                            <span>Adjuntar un archivo</span>
+                                        </label>
+                                        <input id="attachment-file" class="composer__file" type="file" name="file" accept="@MediaLinks.Accept" form="attachment-form" required
+                                               aria-label="Adjuntar un archivo" data-attachment-input />
+                                        <span class="composer__chip" data-attachment-chip hidden>
+                                            <span class="composer__chip-name" data-attachment-name></span>
+                                            <button type="button" class="composer__chip-clear" data-attachment-clear aria-label="Quitar archivo">Quitar</button>
+                                        </span>
+                                        <div class="composer__nojs">
+                                            <label class="field__label" for="attachment-caption">Pie de foto del archivo (opcional)</label>
+                                            <input id="attachment-caption" class="input" type="text" name="caption" maxlength="1024" form="attachment-form"
+                                                   autocomplete="off" data-attachment-caption data-testid="attachment-caption" />
+                                            <p class="field__hint">Sin JavaScript, «Enviar archivo» envía el archivo con este pie de foto y «Enviar mensaje» envía solo el texto de arriba.</p>
+                                            <button type="submit" class="btn btn--secondary btn--sm composer__nojs-submit" form="attachment-form" data-testid="attachment-submit">
+                                                <Icon Name="link" Class="icon--sm" />Enviar archivo
+                                            </button>
+                                        </div>
+                                    }
+                                </div>
+                                <div class="composer__actions">
+                                    <p class="composer__count" data-testid="composer-count"><span id="composer-count-value">@Input.Length</span> / <span data-composer-max>@SendMessageInput.MaxLength</span> caracteres</p>
+                                    @if (State.CanSend)
+                                    {
+                                        <button type="submit" class="btn btn--primary" data-testid="composer-submit"><Icon Name="message" />Enviar mensaje</button>
+                                    }
+                                </div>
+                            </div>
+                        </div>
+                    </FormField>
+                    <ApiFieldErrors Errors="ApiErrors" KnownFields="@(["Text"])" />
+                }
             </EditForm>
+
+            @if (!Customer && AttachmentsOffered)
+            {
+                <div data-testid="attachment-composer">
+                    <form id="attachment-form" method="post" action="@($"/conversaciones/{ConversationId}/adjuntar")" enctype="multipart/form-data" data-testid="attachment-form" data-submit-once>
+                        <AntiforgeryToken />
+                    </form>
+                </div>
+            }
+
+            @if (Customer && AttachmentsOffered)
+            {
+                <form method="post" action="@($"/conversaciones/{ConversationId}/adjunto-de-prueba")" class="composer__customer-attachment" data-testid="customer-attachment-form" data-submit-once>
+                    <AntiforgeryToken />
+                    <div class="field">
+                        <label class="field__label" for="customer-attachment-kind">Adjunto de prueba del cliente</label>
+                        <select id="customer-attachment-kind" class="input" name="attachment">
+                            <option value="image">Imagen de prueba</option>
+                            <option value="document">Documento PDF de prueba</option>
+                        </select>
+                    </div>
+                    <button type="submit" class="btn btn--secondary" data-testid="customer-attachment-submit"><Icon Name="user" />Enviar como cliente</button>
+                </form>
+            }
         </div>
     </div>
 </Card>
@@ -92,13 +172,29 @@
     [Parameter]
     public bool Customer { get; set; }
 
-    private string Title => Customer ? "Escribir como el cliente" : "Enviar un mensaje";
+    private string Title => Customer ? "Escribir como el cliente" : "Responder";
 
     private string Subtitle => Customer
         ? "Cliente simulado del modo sandbox: su mensaje entra por el mismo camino que un mensaje real de WhatsApp."
-        : "Texto por WhatsApp para el cliente de esta conversación. Lo envía una persona: Conversia no responde por su cuenta.";
+        : "Mensaje o archivo por WhatsApp. Lo envía una persona: Conversia no responde por su cuenta.";
 
     private string Prefix(string name) => Customer ? $"customer-{name}" : name;
+
+    /// <summary>The conversation being replied to (for the attachment form action).</summary>
+    [Parameter]
+    public Guid ConversationId { get; set; }
+
+    /// <summary>Whether attaching a file (or, for Customer, sending a synthetic attachment) is offered.</summary>
+    [Parameter]
+    public bool AttachmentsOffered { get; set; }
+
+    /// <summary>The <c>adjunto</c> query code after an attachment send.</summary>
+    [Parameter]
+    public string? NoticeCode { get; set; }
+
+    private string? Notice => MediaLinks.Notice(NoticeCode);
+
+    private bool Sent => NoticeCode is "enviado" or "simulado";
 
     /// <summary>The page's time, for the countdown of the customer service window.</summary>
     [Parameter]

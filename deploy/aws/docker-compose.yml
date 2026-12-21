@@ -1,0 +1,223 @@
+# Conversia production stack for a single host (docs/AWS.md). Standalone: it does not extend the development compose file.
+#
+# Every value comes from the process environment, which /opt/conversia/bin/compose.sh fills from Parameter Store at run
+# time (nothing is written to disk). Images are never pulled: scripts/aws/release.sh ships them in the release bundle.
+#
+# Networks (who can talk to whom):
+#   edge   Caddy only: the published ports 80/443 and outbound access for the certificate authority.
+#   back   internal, no internet: Caddy, Web and API.
+#   data   internal, no internet: PostgreSQL, the migrator and the API.
+#   egress API only: outbound calls to 360dialog, Wompi, SMTP and the AI provider.
+name: conversia
+
+x-hardening: &hardening
+  restart: unless-stopped
+  pull_policy: never
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  read_only: true
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+x-dotnet-env: &dotnet-env
+  ASPNETCORE_ENVIRONMENT: Production
+  DOTNET_gcServer: "0"
+  DOTNET_TieredPGO: "0"
+  # The only proxy that may set X-Forwarded-*: Caddy, inside the `back` network.
+  ForwardedHeaders__KnownNetworks__0: 172.30.10.0/24
+
+services:
+  caddy:
+    <<: *hardening
+    image: caddy:2-alpine
+    container_name: conversia-caddy
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?APP_DOMAIN is not set in Parameter Store}
+      API_DOMAIN: ${API_DOMAIN:?API_DOMAIN is not set in Parameter Store}
+      ACME_EMAIL: ${ACME_EMAIL:?ACME_EMAIL is not set in Parameter Store}
+    ports:
+      - "80:80"
+      - "443:443"
+    cap_add:
+      - NET_BIND_SERVICE
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=16m
+    networks: [edge, back]
+    mem_limit: 128m
+    pids_limit: 128
+    depends_on:
+      web:
+        condition: service_healthy
+
+  postgres:
+    <<: *hardening
+    image: postgres:17-alpine
+    container_name: conversia-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is not set in Parameter Store}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is not set in Parameter Store}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set in Parameter Store}
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=scram-sha-256
+    # The entrypoint starts as root, fixes the data directory ownership and drops to the postgres user.
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    # Sized for a 2 GiB host shared with the API and the Web.
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - effective_cache_size=320MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=48MB
+      - -c
+      - max_connections=60
+      - -c
+      - wal_compression=on
+      - -c
+      - log_min_duration_statement=1000
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=32m
+      - /run/postgresql:rw,nosuid,nodev,size=8m
+    networks: [data]
+    mem_limit: 512m
+    pids_limit: 256
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  # One-shot job: applies the EF Core migrations, then exits.
+  migrator:
+    <<: *hardening
+    image: conversia-migrator:${CONVERSIA_TAG:?CONVERSIA_TAG is not set}
+    restart: "no"
+    environment:
+      # The bundle boots the API host to find the DbContext, which refuses to start without a signing key; the
+      # migrator never signs a token, so it gets a throwaway value instead of the real secret.
+      Jwt__SigningKey: migrator-only-throwaway-value-not-a-secret
+      # In the environment, not in the command line: a command line is readable by every local user through /proc.
+      ConnectionStrings__DefaultConnection: Host=postgres;Port=5432;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD};GSS Encryption Mode=Disable
+      # The self-contained bundle unpacks itself at start; the root filesystem is read-only, so it unpacks into /tmp.
+      DOTNET_BUNDLE_EXTRACT_BASE_DIR: /tmp
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=256m
+    networks: [data]
+    mem_limit: 384m
+    pids_limit: 256
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *hardening
+    image: conversia-api:${CONVERSIA_TAG:?CONVERSIA_TAG is not set}
+    container_name: conversia-api
+    environment:
+      <<: *dotnet-env
+      ConnectionStrings__DefaultConnection: Host=postgres;Port=5432;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD};GSS Encryption Mode=Disable
+      Jwt__SigningKey: ${JWT_SIGNING_KEY:?JWT_SIGNING_KEY is not set in Parameter Store}
+      Privacy__HashKey: ${PRIVACY_HASH_KEY:?PRIVACY_HASH_KEY is not set in Parameter Store}
+      Privacy__HashKeyId: ${PRIVACY_HASH_KEY_ID:-1}
+      Messaging__CredentialEncryptionKey: ${CREDENTIAL_ENCRYPTION_KEY:?CREDENTIAL_ENCRYPTION_KEY is not set in Parameter Store}
+      ErrorLogging__ReportKey: ${ERROR_REPORT_KEY:?ERROR_REPORT_KEY is not set in Parameter Store}
+      RateLimiting__WebClientAddressKey: ${WEB_CLIENT_ADDRESS_KEY:?WEB_CLIENT_ADDRESS_KEY is not set in Parameter Store}
+      Dialog360__ApiKey: ${D360_API_KEY:-}
+      PlatformAdmin__Email: ${PLATFORM_ADMIN_EMAIL:-}
+      PlatformAdmin__Password: ${PLATFORM_ADMIN_PASSWORD:-}
+      # Encrypted files on the host volume; fine for one instance (the API refuses it outside Development otherwise).
+      Media__Store: Local
+      Media__Local__RootPath: /var/lib/conversia/media
+      Media__Local__EncryptionKey: ${MEDIA_ENCRYPTION_KEY:?MEDIA_ENCRYPTION_KEY is not set in Parameter Store}
+      Media__Local__AllowOutsideDevelopment: "true"
+      Media__RetentionDays: ${MEDIA_RETENTION_DAYS:-90}
+      Reports__WebBaseUrl: ${REPORTS_WEB_BASE_URL:?REPORTS_WEB_BASE_URL is derived from APP_DOMAIN}
+      # Wompi billing (docs/BILLING.md). Unset: no gateway and the events endpoint answers 404.
+      Billing__Wompi__Environment: ${WOMPI_ENVIRONMENT:-}
+      Billing__Wompi__PublicKey: ${WOMPI_PUBLIC_KEY:-}
+      Billing__Wompi__PrivateKey: ${WOMPI_PRIVATE_KEY:-}
+      Billing__Wompi__EventsSecret: ${WOMPI_EVENTS_SECRET:-}
+      Billing__Wompi__IntegritySecret: ${WOMPI_INTEGRITY_SECRET:-}
+      Email__Provider: ${EMAIL_PROVIDER:-None}
+      Email__FromAddress: ${EMAIL_FROM_ADDRESS:-}
+      Email__FromName: ${EMAIL_FROM_NAME:-Conversia}
+      Email__Smtp__Host: ${EMAIL_SMTP_HOST:-}
+      Email__Smtp__Port: ${EMAIL_SMTP_PORT:-587}
+      Email__Smtp__Security: ${EMAIL_SMTP_SECURITY:-StartTls}
+      Email__Smtp__UserName: ${EMAIL_SMTP_USERNAME:-}
+      Email__Smtp__Password: ${EMAIL_SMTP_PASSWORD:-}
+    volumes:
+      - api-media:/var/lib/conversia/media
+      # Disk-backed temp space: uploads of up to 100 MiB are buffered here, and a RAM tmpfs would count against the memory limit.
+      - api-tmp:/tmp
+    networks: [back, data, egress]
+    mem_limit: 512m
+    pids_limit: 512
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrator:
+        condition: service_completed_successfully
+
+  web:
+    <<: *hardening
+    image: conversia-web:${CONVERSIA_TAG:?CONVERSIA_TAG is not set}
+    container_name: conversia-web
+    environment:
+      <<: *dotnet-env
+      Api__BaseUrl: http://api:8080/
+      Api__ClientAddressKey: ${WEB_CLIENT_ADDRESS_KEY:?WEB_CLIENT_ADDRESS_KEY is not set in Parameter Store}
+      ErrorReporting__ApiKey: ${ERROR_REPORT_KEY:?ERROR_REPORT_KEY is not set in Parameter Store}
+      Support__ContactText: ${SUPPORT_CONTACT_TEXT:-}
+      # Session cookies are Secure: the Web is only reachable through Caddy over TLS.
+      Auth__AllowInsecureCookies: "false"
+    # Data Protection keys (the image sets DataProtection__KeysPath=/keys): sign-in cookies survive a restart.
+    volumes:
+      - web-keys:/keys
+      - web-tmp:/tmp
+    networks: [back]
+    mem_limit: 448m
+    pids_limit: 512
+    depends_on:
+      api:
+        condition: service_healthy
+
+networks:
+  edge: {}
+  back:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.10.0/24
+  data:
+    internal: true
+  egress: {}
+
+volumes:
+  postgres-data:
+  web-keys:
+  api-media:
+  api-tmp:
+  web-tmp:
+  caddy-data:
+  caddy-config:
