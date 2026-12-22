@@ -98,10 +98,9 @@ else if (!Redirected)
                     </Card>
                 }
 
-                <MessageComposer State="_composer" SubmissionId="@_submissionId" Error="@_sendError" ApiErrors="_sendErrors" OnSend="SendAsync" OnInvalid="LoadAsync"
+                <MessageComposer ConversationId="Id" State="_composer" AttachmentsOffered="@(_composer.CanSend)" NoticeCode="@Adjunto"
+                                 SubmissionId="@_submissionId" Error="@_sendError" ApiErrors="_sendErrors" OnSend="SendAsync" OnInvalid="LoadAsync"
                                  NowUtc="_nowUtc" TypingUrl="@(_readReceipts && _composer.CanSend ? $"/conversaciones/{Id}/escribiendo" : null)" />
-
-                <AttachmentComposer ConversationId="Id" Offered="@(_composer.CanSend)" CustomerOffered="@(_customerComposer.CanSend)" NoticeCode="@Adjunto" />
 
                 <TemplateComposer ConversationId="Id" Offered="@(_composer.CanSendTemplate && _composer.WindowClosed)" Templates="_templates" SelectedKey="@Plantilla"
                                   SubmissionId="@_templateSubmissionId" Error="@_templateError" ApiErrors="_templateErrors" OnSend="SendTemplateAsync" />
@@ -109,7 +108,8 @@ else if (!Redirected)
                 @* The second composer of a sandbox conversation: one person plays both sides. In a scope of its own, so that its form is
                    not the advisor's. Always in the render tree (hidden unless offered): a forged post reaches the API and is refused there. *@
                 <FormMappingScope Name="@MessageComposer.CustomerScope">
-                    <MessageComposer Customer="true" State="_customerComposer" SubmissionId="@_customerSubmissionId" Error="@_customerError" ApiErrors="_customerErrors"
+                    <MessageComposer Customer="true" ConversationId="Id" State="_customerComposer" AttachmentsOffered="@(_customerComposer.CanSend)"
+                                     SubmissionId="@_customerSubmissionId" Error="@_customerError" ApiErrors="_customerErrors"
                                      OnSend="SendAsCustomerAsync" OnInvalid="LoadAsync" />
                 </FormMappingScope>
             </div>

@@ -89,10 +89,71 @@
     }
   }
 
+  // Unified chat composer: when a file is chosen, show its name as a chip, switch the textarea limit to 1024 (caption),
+  // and route the single send button to the sibling attachment form without submitting the text form.
+  function syncAttachment(input) {
+    var box = input.closest("[data-composer-box]");
+    if (!box) {
+      return;
+    }
+    var chip = box.querySelector("[data-attachment-chip]");
+    var nameEl = box.querySelector("[data-attachment-name]");
+    var textarea = box.querySelector("textarea");
+    var maxEl = box.querySelector("[data-composer-max]");
+    var file = input.files && input.files[0];
+    var textLimit = (textarea && textarea.getAttribute("data-maxlength-text")) || "4096";
+    var captionLimit = (textarea && textarea.getAttribute("data-maxlength-caption")) || "1024";
+
+    if (file) {
+      if (nameEl) {
+        nameEl.textContent = file.name;
+      }
+      if (chip) {
+        chip.hidden = false;
+      }
+      if (textarea) {
+        textarea.setAttribute("maxlength", captionLimit);
+      }
+      if (maxEl) {
+        maxEl.textContent = captionLimit;
+      }
+    } else {
+      if (nameEl) {
+        nameEl.textContent = "";
+      }
+      if (chip) {
+        chip.hidden = true;
+      }
+      if (textarea) {
+        textarea.setAttribute("maxlength", textLimit);
+      }
+      if (maxEl) {
+        maxEl.textContent = textLimit;
+      }
+    }
+  }
+
+  document.addEventListener("change", function (event) {
+    if (event.target && event.target.matches && event.target.matches("[data-attachment-input]")) {
+      syncAttachment(event.target);
+    }
+  });
+
   document.addEventListener("click", function (event) {
     var toggle = event.target.closest("[data-theme-toggle]");
     if (toggle) {
       apply(current() === "dark" ? "light" : "dark");
+      return;
+    }
+
+    var clearAttachment = event.target.closest("[data-attachment-clear]");
+    if (clearAttachment) {
+      var box = clearAttachment.closest("[data-composer-box]");
+      var fileInput = box && box.querySelector("[data-attachment-input]");
+      if (fileInput) {
+        fileInput.value = "";
+        syncAttachment(fileInput);
+      }
       return;
     }
 
@@ -104,6 +165,31 @@
           function () { announce(copy, copy.getAttribute("data-copy-done") || "Copiado"); },
           function () { announce(copy, "No se pudo copiar: selecciona el texto y cópialo a mano."); }
         );
+      }
+    }
+  });
+
+  document.addEventListener("submit", function (event) {
+    var form = event.target;
+    if (form && form.matches && form.matches("[data-testid='composer-form']")) {
+      var box = form.querySelector("[data-composer-box]");
+      var fileInput = box && box.querySelector("[data-attachment-input]");
+      if (fileInput && fileInput.files && fileInput.files.length > 0) {
+        event.preventDefault();
+        var attachmentForm = document.getElementById(fileInput.getAttribute("form") || "attachment-form");
+        if (attachmentForm) {
+          var captionInput = attachmentForm.elements && attachmentForm.elements.namedItem("caption");
+          var textarea = box.querySelector("textarea");
+          if (captionInput) {
+            captionInput.value = textarea ? textarea.value : "";
+          }
+          if (typeof attachmentForm.requestSubmit === "function") {
+            attachmentForm.requestSubmit();
+          } else {
+            attachmentForm.submit();
+          }
+        }
+        return;
       }
     }
   });

@@ -110,6 +110,9 @@ Formato: fecha, decisión, razón. Las decisiones abiertas se listan al final.
 - Verificar en un sandbox de 360dialog que el objeto `referral` de los anuncios de clic a WhatsApp llega sin cambios, y validar con datos del piloto las señales del punto de cierre y el supuesto de que un eco lo escribió el asesor asignado (ver 2026-11-13).
 - Verificar el formato real de los ecos de coexistencia y el manejo de identificadores de usuario sin número de teléfono (BSUID) en un sandbox de 360dialog.
 - Cobro con Wompi: confirmar en el sandbox lo que la documentación no muestra (búsqueda de transacción por referencia, franquicia y últimos dígitos en la fuente de pago de tarjeta, si cada cobro de Nequi pide aprobación, vigencia de los tokens de aceptación); recordatorio por correo al dueño cuando exista un proveedor de correo; precios definitivos de los planes.
+- **Titular de las cuentas de 360dialog**: el cliente (cada empresa contrata su licencia y conecta su número) o Conversia (revende). Sigue sin decidirse; condiciona facturación, quién paga la licencia y quién responde ante Meta (ver 2026-12-15, «Proveedor de WhatsApp»).
+- **Paso de licencia Regular a partner de 360dialog**: no se pudo verificar que un número ya conectado con cuenta directa migre al plan de partner sin volver a registrarlo. Preguntarlo a 360dialog **antes** de conectar clientes reales, porque define si conviene empezar directo.
+- **Despliegue en AWS**: falta la primera prueba real (la plantilla, el nombre del parámetro de la AMI, la disponibilidad de paquetes, el acceso a Parameter Store y Run Command, los certificados, las alertas y el costo no se han verificado; ver `docs/AWS.md`, «Verified and not verified»), pasar a plan de pago antes del día 180 y mover PostgreSQL a RDS con clientes reales. Quedan además avisos menores de las revisiones nativas (sección «Revisiones nativas del despliegue»).
 - Ventana de reapertura de conversaciones cerradas y asignación automática de asesor (hoy la asignación es manual: `PUT /api/conversations/{id}/advisor`).
 
 ## 2026-11-16 — Etapa 3a: bandeja, ventana de 24 horas y plantillas
@@ -280,3 +283,58 @@ Formato: fecha, decisión, razón. Las decisiones abiertas se listan al final.
   distintas) antes de pasar a una persona, y el conteo vuelve a cero cuando entiende.
 - **Guardia**: solo se omite para cortesía pura o preguntas del catálogo; queja o pedido de persona pasan a un asesor desde una confianza de
   0,4 (configurable), o antes si el propio mensaje lo dice.
+
+### Despliegue en AWS para el MVP (2026-12-15)
+
+- **Un solo servidor**: EC2 t4g.small (ARM, cifrada) con Docker Compose (PostgreSQL, migrador, API, Web y Caddy). Cabe en el plan gratuito de AWS (6 meses, USD 200 de créditos), que no cobra: al terminar el plazo o los créditos la cuenta se suspende. Por eso se pasa al plan de pago **antes del día 180** (meta: mes 5). AWS Amplify se descartó: no soporta .NET ni Blazor.
+- **Una sola fuente de configuración**: todo lo que depende del entorno, dominios incluidos, vive como `SecureString` en Parameter Store (`/conversia/prod/*`); no hay `.env` en el servidor ni valores en el repositorio. Cambiar de dominio es `put-secrets.sh --set APP_DOMAIN` más un redespliegue.
+- **Sin SSH**: acceso por Session Manager, despliegue por Run Command con un paquete verificado por SHA-256. Las imágenes se construyen en la máquina del desarrollador (arm64) y viajan en el paquete; el servidor no descarga nada de internet.
+- **Superficie mínima**: Caddy es lo único expuesto (80 y 443); el dominio de la API solo deja pasar `POST /api/webhooks/360dialog/*` y `POST /api/billing/wompi/events`; redes aisladas (PostgreSQL y Web sin internet), contenedores de solo lectura sin capacidades, IMDSv2 con un solo salto.
+- **Multimedia local** (cifrada) en lugar de S3: es una sola instancia; el almacén S3 queda para cuando haya más de una. PostgreSQL en el mismo servidor con respaldos cifrados cada 3 horas a S3; al pasar al plan de pago y tener clientes reales, se mueve a RDS.
+- **360dialog**: ver la sección siguiente, «Proveedor de WhatsApp».
+- **Riesgo aceptado**: sin alta disponibilidad y con hasta 3 horas de datos perdibles ante una falla del disco; documentado en `docs/AWS.md`.
+- **Revisión de seguridad independiente (2026-12-15)**: un revisor externo encontró 15 hallazgos y se corrigieron 14 (el 15.º, la base de datos con superusuario, se acepta y documenta hasta pasar a RDS). Los más relevantes: los datos viven en un volumen EBS aparte con protección contra reemplazo y borrado de la pila (la imagen de Ubuntu queda fija), el rol del servidor solo puede leer sus propios parámetros, los respaldos se cifran con `age` hacia una clave pública cuya parte privada nunca está en AWS y solo valen si tienen su archivo `.ok`, y el servidor solo exporta los nombres de `deploy/aws/allowed-values.txt`.
+
+### Despliegue en AWS: por qué cada decisión (2026-12-15)
+
+Pedido del dueño del proyecto: dejar la app funcionando en AWS como MVP para mostrarla a los socios, con **6 meses gratis y USD 200 de créditos que no se pueden exceder bajo ninguna circunstancia**, y con la configuración «como si fuera producción» para seguir en la misma máquina cuando se empiece a pagar.
+
+| Decisión | Razón |
+|---|---|
+| Un solo EC2 t4g.small con Docker Compose, no ECS, Amplify ni Kubernetes | Mínimo costo fijo y mínima superficie; cabe en los créditos. Amplify no soporta .NET ni Blazor, y ECS/RDS/ALB gastarían los créditos en piezas que un MVP con un puñado de empresas no necesita. |
+| Plan gratuito de AWS, con paso al plan de pago antes del día 180 (meta: mes 5) | El plan gratuito nunca cobra, pero **suspende la cuenta** al terminar el plazo o los créditos (AWS guarda los datos 90 días). Suspensión = caída; por eso la fecha límite es una obligación, no una sugerencia. Los créditos sobrantes pasan al plan de pago. |
+| No unir la cuenta a AWS Organizations | Unirse la sube automáticamente al plan de pago. |
+| Todo valor que depende del entorno es un secreto en Parameter Store (`/conversia/prod/*`), dominios incluidos | Pedido explícito: no depender de variables regadas y poder cambiar de dominio sin tocar el código. No es por privacidad sino por una sola fuente de verdad. El servidor solo exporta los nombres de `deploy/aws/allowed-values.txt`; no hay `.env` en el servidor. |
+| Sin SSH: Session Manager para entrar y Run Command para desplegar | Sin puerto 22 no hay claves ni ataques de fuerza bruta. El paquete viaja con su SHA-256 y el servidor lo verifica; no descarga nada de internet. |
+| Imágenes construidas en la máquina del desarrollador (arm64) | No hace falta un registro de imágenes (ECR) ni un pipeline que cueste. |
+| Caddy como único punto expuesto (80/443); el dominio de la API solo deja pasar `POST /api/webhooks/360dialog/*` y `POST /api/billing/wompi/events` | Reduce lo atacable desde internet a lo que los proveedores realmente necesitan llamar. TLS automático. |
+| Redes aisladas (`edge`, `back`, `data`, `egress`), contenedores de solo lectura, sin capacidades, con límites de memoria y procesos | Si un componente se compromete, no llega a la base de datos ni a internet. Solo la API sale a internet (360dialog, Wompi, correo, IA). |
+| Disco de datos EBS cifrado y separado, con protección contra reemplazo y borrado de la pila | Una actualización de la pila podía reemplazar la instancia y borrar la base de datos (hallazgo crítico de la revisión). Los datos viven en el volumen, no en la instancia. |
+| El rol del servidor solo lee sus propios parámetros y solo escribe respaldos | Si alguien llega al servidor, no puede leer otros secretos de la cuenta ni borrar respaldos. |
+| Respaldos cifrados con `age` hacia una clave pública; la privada se muestra una vez y nunca está en AWS | Quien comprometa el servidor o el bucket no puede leer los respaldos. Cada respaldo se valida y solo cuenta si tiene su archivo `.ok`. La contrapartida: **perder la clave privada = perder los respaldos**. |
+| Multimedia en disco local cifrado, no en S3 | Hay una sola instancia; el código del almacén S3 se escribe cuando haya más de una. |
+| PostgreSQL en contenedor, no RDS | RDS gastaría créditos sin necesidad en el MVP. Riesgo aceptado: la app usa el superusuario de la base de datos y hay hasta 3 horas de datos perdibles ante una falla del disco; se resuelve al pasar a RDS con clientes reales. |
+| Alertas por SNS al correo y alarma de recuperación del servidor | Sin alta disponibilidad, lo que importa es enterarse rápido. |
+
+**Controles de costo.** Con el plan gratuito no se puede gastar de más; al pasar al plan de pago, ese mismo día crear una alerta en AWS Budgets (50 % y 80 % de lo que se acepte pagar), porque desde ahí nada detiene el gasto.
+
+**Cómo se trabajó.** Se probó localmente la pila completa (salud, aislamiento de redes, solo-lectura, límites de tamaño, rutas expuestas, respaldo y restauración, inyección en valores hostiles) y se pasaron `cfn-lint` y `shellcheck`. No se ejecutó ningún comando contra AWS: todo lo que requiere una cuenta real está listado como no verificado en `docs/AWS.md`.
+
+### Proveedor de WhatsApp: 360dialog frente a Meta directo (2026-12-15)
+
+Pregunta de origen: ¿es más barato y viable usar la API de Meta directamente que el intermediario 360dialog, buscando **cero costos fijos iniciales** y costos que crezcan por cliente?
+
+- **Decisión: 360dialog con licencia directa «WhatsApp API Regular», una por número** (unos EUR 49 por número al mes según la lista de 360dialog consultada el 2026-12-15; **confirmar el precio vigente antes de contratar**). La integración ya existente (webhook, envío, plantillas, sandbox) está hecha para 360dialog, y esta opción no tiene costo fijo: se paga solo cuando se activa un número de un cliente.
+- **Plan de partner descartado por ahora.** Tiene una cuota mensual fija (del orden de EUR 500 a 1000 al mes) y contradice el objetivo de no tener costos fijos antes de tener clientes. Una cifra citada al principio como EUR 25 por número era del plan de partner, no del directo; quedó corregida.
+- **360pilot descartado.** Es un complemento independiente para atribución de anuncios, no un plan de acceso a la API; no sustituye ni sirve de escalón hacia el partner.
+- **Meta directo (Cloud API, como Tech Provider) queda como camino a largo plazo.** Elimina la comisión del intermediario y deja costos variables por cliente, pero exige ser Tech Provider, verificar el negocio, mantener la incorporación de cada cliente (Embedded Signup) y reescribir el cliente de mensajería (requisitos descritos de forma general, **sin verificar en la documentación de Meta**). No compensa antes de tener volumen.
+- **Operación inicial manual**: el dueño del proyecto configura a mano en 360dialog la licencia de cada cliente y luego la conecta en el sistema (`docs/PLATFORM_ADMIN.md`, inventario de licencias). Más adelante, cuando sea prudente, se evalúa el partner.
+- **Sin decidir**: quién es el titular de las cuentas (cliente o Conversia), y si un número conectado con cuenta directa puede pasar a partner sin volver a registrarse (**no verificado**). Ambos están en «Decisiones abiertas».
+
+### Revisiones nativas del despliegue (2026-12-15)
+
+Se hicieron dos revisiones independientes con la herramienta de revisión del repositorio (lentes de riesgo y resiliencia sobre los 20 archivos de AWS; las cuatro lentes sobre los 28 archivos de la rama completa). Las dos quedaron aprobadas después de una corrección acotada cada una.
+
+- **Corregido a partir de las revisiones**: la instalación remota usaba `sh` (dash, sin `pipefail`) y habría abortado en la primera línea, ahora corre con `bash`; `ProtectHome=yes` impedía que el AWS CLI (snap) funcionara en los servicios, lo que dejaba sin arrancar la pila, los respaldos y las alertas; `--redeploy` ignoraba `--tag` y `--no-deploy` y parecía exitoso, ahora los rechaza; el `/tmp` de la API y la Web era un tmpfs de 64 MB que no admitía subidas de 64 a 100 MB, ahora es un volumen en disco; sin JavaScript el botón «Enviar archivo» del chat descartaba el texto escrito, ahora el selector trae su propio campo de pie de foto (en el compositor unificado, `MessageComposer.razor`).
+- **Avisos que no bloquean y quedan como trabajo aparte**: `install.sh` (R3-005, R4-003, R4-004: conservación de versiones y comportamiento ante fallas parciales), `put-secrets.sh` (R1-002, R2-002, R4-005), `stack-policy.json` (R3-006) y detalles de `shell.js`, del compositor y de `release.sh` (R3-003, R3-004, R2-003, R2-004). Conviene revisarlos antes del primer despliegue real.
+- **Lo que las revisiones no cubren**: nada se ha ejecutado contra AWS. La lista de lo no verificado está en `docs/AWS.md`.

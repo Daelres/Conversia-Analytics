@@ -515,9 +515,14 @@ the Web's own `/conversaciones/{id}/adjuntos/{messageId}` asks the API with the 
    copy (`stored`). If the record fails (`message_sent_not_recorded`) the copy is deleted too. If the echo of the send was stored first, the send
    claims it and the echo **adopts** the stored copy (or, when it already has one, the send's copy is deleted): no copy is ever left behind.
 
-In the Web, the conversation page shows "Adjuntar un archivo" while free text is allowed: a plain multipart form posted to
-`/conversaciones/{id}/adjuntar` (antiforgery, `Media`'s size limit), which forwards the file **without its name** and redirects back with a
-fixed notice (`?adjunto=enviado` or the refusal's code, worded by `SendFailure`).
+In the Web, the conversation page integrates attachment sending into the single "Responder" composer while free text is allowed: the file
+picker sits inside the message box toolbar (`form="attachment-form"`, pointing to a sibling multipart form at
+`/conversaciones/{id}/adjuntar` with antiforgery and `Media`'s size limit). With JavaScript, picking a file shows a chip with its local
+name and a "Quitar" button, switches the textarea limit to 1024 characters as the caption, and submits the attachment form when the
+composer's send button is clicked; without JavaScript, the picker comes with its own caption field (`attachment-caption`, up to 1024 characters) and an
+"Enviar archivo" button that sends the file with that caption, while "Enviar mensaje" sends only the text (a note says so). The caption
+field lives in the toolbar with `form="attachment-form"` and is hidden, still holding the text, when the script is on. The endpoint forwards the file **without its name** and redirects back with a fixed notice (`?adjunto=enviado` or the
+refusal's code, worded by `SendFailure`) shown at the top of the same composer card.
 
 **Sandbox mode:** the internal media client (`SandboxMediaClient`) uploads and sends nothing: the copy is stored locally and the message
 recorded in the sandbox conversation. The simulated customer can send a **synthetic** image (an 8x8 PNG) or PDF ("Adjunto de prueba del

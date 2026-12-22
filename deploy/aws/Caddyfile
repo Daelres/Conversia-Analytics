@@ -1,0 +1,58 @@
+# Caddy in front of the Web and the API (docs/AWS.md). Domains and the ACME contact come from the environment
+# (Parameter Store), never from this file.
+{
+	email {$ACME_EMAIL}
+	# No admin endpoint: nothing can reconfigure the proxy at run time.
+	admin off
+	servers {
+		protocols h1 h2
+	}
+}
+
+# The people's application. Blazor needs WebSockets, which Caddy proxies as they are.
+{$APP_DOMAIN} {
+	encode zstd gzip
+
+	# The largest upload is a 100 MiB document (MediaPolicy) plus the form around it.
+	request_body {
+		max_size 110MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+
+	# Caddy replaces any X-Forwarded-* header a client sent (no trusted proxies are configured).
+	reverse_proxy web:8080
+}
+
+# The API is not for browsers: the Web talks to it over the private network. Only the two providers' callbacks come
+# in from the internet; everything else (including /api/admin, /api/auth and the OpenAPI document) answers 404.
+{$API_DOMAIN} {
+	encode zstd gzip
+
+	request_body {
+		max_size 5MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+
+	@callbacks {
+		method POST
+		path /api/webhooks/360dialog/* /api/billing/wompi/events
+	}
+
+	handle @callbacks {
+		reverse_proxy api:8080
+	}
+
+	handle {
+		respond "Not found" 404
+	}
+}

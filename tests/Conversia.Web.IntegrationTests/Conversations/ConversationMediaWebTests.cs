@@ -234,11 +234,87 @@ public class ConversationMediaWebTests
         var form = page.FindForm(f => f.GetAttribute("data-testid") == "attachment-form", "attachment form");
         Assert.Equal("multipart/form-data", form.GetAttribute("enctype"));
         Assert.EndsWith($"/conversaciones/{Open}/adjuntar", form.GetAttribute("action"));
-        var input = form.QuerySelector("input[type=file]")!;
+        var input = page.Document.QuerySelector("input[type=file][form=attachment-form]")!;
+        Assert.NotNull(input);
         Assert.Contains("image/jpeg", input.GetAttribute("accept"));
         Assert.Contains("application/pdf", input.GetAttribute("accept"));
         Assert.NotNull(form.QuerySelector("input[name=__RequestVerificationToken]"));
         Assert.Empty(page.Select("[data-testid=attachment-composer] script")); // no inline script: the CSP of the pages stays as it is
+    }
+
+    [Fact]
+    public async Task TheConversationPage_HasOneComposerCard_WithMessageFormAndFileInput_AndSiblingAttachmentForm()
+    {
+        using var harness = With();
+
+        var page = await harness.OpenAsync($"/conversaciones/{Open}");
+
+        Assert.Null(page.Document.GetElementById("adjuntar"));
+        var composer = Assert.Single(page.Select("[data-testid=composer]"));
+        var messageForm = Assert.Single(composer.QuerySelectorAll("[data-testid=composer-form]"));
+        var fileInput = Assert.Single(composer.QuerySelectorAll("input[type=file]"));
+        Assert.Equal("attachment-form", fileInput.GetAttribute("form"));
+        var attachmentForm = Assert.Single(composer.QuerySelectorAll("[data-testid=attachment-form]"));
+        Assert.Null(messageForm.QuerySelector("[data-testid=attachment-form]"));
+        Assert.Null(attachmentForm.QuerySelector("[data-testid=composer-form]"));
+    }
+
+    [Fact]
+    public async Task WithoutJavaScript_TheFileHasItsOwnCaptionField_AndTheMessageButtonSaysItSendsOnlyText()
+    {
+        using var harness = With();
+
+        var page = await harness.OpenAsync($"/conversaciones/{Open}");
+
+        var composer = Assert.Single(page.Select("[data-testid=composer]"));
+        var captions = composer.QuerySelectorAll("input[name=caption]");
+        var caption = Assert.Single(captions);
+        Assert.Equal("attachment-form", caption.GetAttribute("form"));
+        Assert.Equal("1024", caption.GetAttribute("maxlength"));
+        Assert.Equal("attachment-form", composer.QuerySelector("[data-testid=attachment-submit]")!.GetAttribute("form"));
+        Assert.Contains("solo el texto", composer.TextContent);
+    }
+
+    [Fact]
+    public async Task InAClosed24HourWindow_TheFileInputIsNotRendered()
+    {
+        using var harness = ConversationsHarness.Create(configure: stub => stub.WindowOpen = false);
+
+        var page = await harness.OpenAsync($"/conversaciones/{Open}");
+
+        Assert.Empty(page.Select("input[type=file]"));
+        Assert.Empty(page.Select("[data-testid=attachment-submit]"));
+    }
+
+    [Fact]
+    public async Task ASandboxConversation_ShowsTheCustomerAttachmentForm_InsideTheCustomerComposerCard()
+    {
+        using var harness = With();
+        harness.Stub.Overrides["GET /api/users/me"] = _ => FakeBackend.Answer(HttpStatusCode.OK, new Conversia.Application.DTOs.Users.UserProfileResponse
+        {
+            UserId = Guid.NewGuid(), TenantId = Guid.NewGuid(), IsOwner = true,
+            Permissions = Enum.GetValues<Conversia.Domain.Enums.Permission>(),
+            TenantSandboxMode = true,
+        });
+        harness.Stub.Overrides[$"GET /api/conversations/{Open}"] = _ => FakeBackend.Answer(HttpStatusCode.OK, new ConversationDetailResponse
+        {
+            Id = Open, Contact = new() { Id = Guid.NewGuid(), WaId = "573009990005" },
+            BranchId = ConversationsStub.Centro, BranchName = "Centro", Source = "Ads", Status = "Open",
+            StartedAt = DateTime.UtcNow.AddHours(-2), LastMessageAt = DateTime.UtcNow.AddMinutes(-10),
+            LastInboundAt = DateTime.UtcNow.AddMinutes(-10), WindowOpen = true, IsSandbox = true,
+            Channel = new ConversationChannelState { IsActive = true, HasProviderApiKey = false, ProviderEnvironment = "Production" },
+            Opportunity = new() { Stage = "InFollowUp", StageSource = "Auto" },
+            Messages = [],
+        });
+
+        var page = await harness.OpenAsync($"/conversaciones/{Open}");
+
+        var customerComposer = Assert.Single(page.Select("[data-testid=customer-composer]"));
+        var customerMessageForm = Assert.Single(customerComposer.QuerySelectorAll("[data-testid=customer-composer-form]"));
+        var customerAttachmentForm = Assert.Single(customerComposer.QuerySelectorAll("[data-testid=customer-attachment-form]"));
+        Assert.NotNull(customerAttachmentForm.QuerySelector("[data-testid=customer-attachment-submit]"));
+        Assert.Null(customerMessageForm.QuerySelector("[data-testid=customer-attachment-form]"));
+        Assert.Null(customerAttachmentForm.QuerySelector("[data-testid=customer-composer-form]"));
     }
 
     [Fact]

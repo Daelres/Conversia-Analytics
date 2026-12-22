@@ -1,0 +1,11 @@
+{
+  "Statement": [
+    {
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": ["Update:Replace", "Update:Delete"],
+      "Resource": ["LogicalResourceId/Instance", "LogicalResourceId/DataVolume", "LogicalResourceId/DataBucket"]
+    },
+    { "Effect": "Allow", "Principal": "*", "Action": "Update:*", "Resource": "*" }
+  ]
+}
