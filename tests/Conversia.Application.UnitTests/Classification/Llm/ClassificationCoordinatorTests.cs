@@ -78,7 +78,8 @@ public class ClassificationCoordinatorTests
         return new Setup(coordinator, client, breaker, clock, meter);
     }
 
-    private static ClassificationContext Context(bool sandbox = false, string? lastHash = null) => new(Guid.NewGuid(), Guid.NewGuid(), sandbox, lastHash);
+    private static ClassificationContext Context(bool sandbox = false, string? lastHash = null, bool automatedSender = false)
+        => new(Guid.NewGuid(), Guid.NewGuid(), sandbox, lastHash, automatedSender);
 
     private static Func<LlmRequest, LlmCompletion> Throws(LlmFailureKind kind) => _ => throw new LlmCallException(kind, "FakeException");
 
@@ -664,5 +665,18 @@ public class ClassificationCoordinatorTests
 
         Assert.Equal((ClassificationCompletion.RulesFallback, (LlmFailureKind?)LlmFailureKind.Refused, true), (decision.Completion, decision.FailureKind, decision.CountAsLlmFailure));
         Assert.Equal(LlmPricing.Default.Estimate(completion.Usage) * 0.5m, Assert.Single(setup.Meter.Failures).EstimatedUsd);
+    }
+
+    [Fact]
+    public async Task AnAutomatedSender_GetsRulesOnlyWithoutCallingTheModel_EvenWhenAdmitted()
+    {
+        var setup = New(_ => throw new InvalidOperationException("never called"));
+
+        var plan = await setup.Coordinator.PlanAsync(Refused, Context(automatedSender: true), Now);
+
+        Assert.False(plan.NeedsCall);
+        Assert.Equal(ClassificationCompletion.Rules, plan.Resolved!.Completion);
+        Assert.Equal("automated_sender", plan.Resolved.Reason);
+        Assert.Empty(setup.Client.Requests);
     }
 }

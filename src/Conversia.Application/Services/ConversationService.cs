@@ -1,9 +1,11 @@
+using Conversia.Application.Assistant;
 using Conversia.Application.DTOs;
 using Conversia.Application.DTOs.Conversations;
 using Conversia.Application.Exceptions;
 using Conversia.Application.Interfaces;
 using Conversia.Application.Time;
 using Conversia.Domain.Common;
+using Conversia.Domain.Entities;
 using Conversia.Domain.Enums;
 using Conversia.Domain.Exceptions;
 using Conversia.Domain.Interfaces;
@@ -19,15 +21,22 @@ public class ConversationService : IConversationService
     private readonly IConversationQueries _queries;
     private readonly IConversationRepository _conversations;
     private readonly IAdvisorRepository _advisors;
+    private readonly IContactRepository _contacts;
+    private readonly IAssistantRepository _assistant;
+    private readonly ICurrentTenantService _currentTenant;
     private readonly TenantTimeZone _timeZone;
     private readonly TimeProvider _timeProvider;
 
     public ConversationService(
-        IConversationQueries queries, IConversationRepository conversations, IAdvisorRepository advisors, TenantTimeZone timeZone, TimeProvider timeProvider)
+        IConversationQueries queries, IConversationRepository conversations, IAdvisorRepository advisors, IContactRepository contacts,
+        IAssistantRepository assistant, ICurrentTenantService currentTenant, TenantTimeZone timeZone, TimeProvider timeProvider)
     {
         _queries = queries;
         _conversations = conversations;
         _advisors = advisors;
+        _contacts = contacts;
+        _assistant = assistant;
+        _currentTenant = currentTenant;
         _timeZone = timeZone;
         _timeProvider = timeProvider;
     }
@@ -133,6 +142,46 @@ public class ConversationService : IConversationService
             id, (_, opportunity) => opportunity.SetManualOutcome(stage, lossReason, request.Detail, now, actingUserId), cancellationToken)
             ?? throw new ConversationNotFoundException();
         return OpportunityResponse.From(opportunity);
+    }
+
+    public async Task SetAutomatedSenderAsync(Guid id, bool automated, CancellationToken cancellationToken = default)
+    {
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var found = await _conversations.ChangeSerializedWithIngestionAsync(_currentTenant.TenantId, id, async conversation =>
+        {
+            var contact = await _contacts.GetByIdForUpdateAsync(conversation.ContactId, cancellationToken);
+            if (contact is null)
+            {
+                return;
+            }
+
+            if (automated)
+            {
+                contact.MarkAutomatedSender(now);
+                var state = await _assistant.FindStateForUpdateAsync(conversation.Id, cancellationToken);
+                if (state is { State: AssistantState.Waiting })
+                {
+                    state.Discard();
+                    await _assistant.CountAsync(
+                        conversation.TenantId,
+                        conversation.IsSandbox,
+                        AssistantMetrics.DiscardedBecause(AssistantDiscardReasons.AutomatedSender),
+                        _timeZone.LocalDate(now),
+                        cancellationToken);
+                }
+            }
+            else
+            {
+                contact.DismissAutomatedSender(now);
+            }
+
+            AssistantSignals.Touch(conversation, now);
+        }, cancellationToken);
+
+        if (!found)
+        {
+            throw new ConversationNotFoundException();
+        }
     }
 
     // The DTO attribute already refused anything that is not a member name; blank means "not given".

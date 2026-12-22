@@ -584,6 +584,12 @@ internal static class FaultInjection
             return await inner.AssignAdvisorAsync(id, request, actingUserId, cancellationToken);
         }
 
+        public async Task SetAutomatedSenderAsync(Guid id, bool automated, CancellationToken cancellationToken = default)
+        {
+            await MaybeFailAsync(accessor, signals, cancellationToken);
+            await inner.SetAutomatedSenderAsync(id, automated, cancellationToken);
+        }
+
         public async Task<OpportunityResponse> SetOutcomeAsync(Guid id, SetOpportunityOutcomeRequest request, Guid? actingUserId = null, CancellationToken cancellationToken = default)
         {
             await MaybeFailAsync(accessor, signals, cancellationToken);

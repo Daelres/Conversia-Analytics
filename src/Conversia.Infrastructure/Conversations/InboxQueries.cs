@@ -131,6 +131,10 @@ public sealed class InboxQueries(ApplicationDbContext db, ICurrentTenantService 
         public Domain.Enums.AssistantState? AssistantState { get; init; }
 
         public bool AssistantGenerating { get; init; }
+
+        public AutomatedSenderVerdict ContactAutomatedSender { get; init; }
+
+        public string? ContactAutomatedSenderReason { get; init; }
     }
 
     // The names are scalar subqueries, so a page costs one query however many rows it has (no N+1).
@@ -153,6 +157,8 @@ public sealed class InboxQueries(ApplicationDbContext db, ICurrentTenantService 
             // The assistant's badge (docs/ASSISTANT.md): one row per conversation, read through its unique index.
             AssistantState = db.ConversationAssistants.Where(a => a.ConversationId == c.Id).Select(a => (Domain.Enums.AssistantState?)a.State).FirstOrDefault(),
             AssistantGenerating = db.ConversationAssistants.Any(a => a.ConversationId == c.Id && a.State == Domain.Enums.AssistantState.Waiting && a.ClaimedUntil > DateTime.UtcNow),
+            ContactAutomatedSender = db.Contacts.Where(ct => ct.Id == c.ContactId).Select(ct => ct.AutomatedSender).FirstOrDefault(),
+            ContactAutomatedSenderReason = db.Contacts.Where(ct => ct.Id == c.ContactId).Select(ct => ct.AutomatedSenderReason).FirstOrDefault(),
         });
 
     private static InboxItem ToItem(Row r, bool inFilter) => new()
@@ -173,6 +179,10 @@ public sealed class InboxQueries(ApplicationDbContext db, ICurrentTenantService 
         InFilter = inFilter,
         AssistantState = r.AssistantState is { } state and not Domain.Enums.AssistantState.Off ? state.ToString() : null,
         AssistantGenerating = r.AssistantGenerating,
+        IsAutomatedSender = r.ContactAutomatedSender is AutomatedSenderVerdict.Detected or AutomatedSenderVerdict.Confirmed,
+        AutomatedSenderReason = r.ContactAutomatedSender is AutomatedSenderVerdict.Detected or AutomatedSenderVerdict.Confirmed
+            ? r.ContactAutomatedSenderReason
+            : null,
     };
 
     public async Task<ConversationVersionResponse?> GetVersionAsync(Guid conversationId, CancellationToken cancellationToken = default)

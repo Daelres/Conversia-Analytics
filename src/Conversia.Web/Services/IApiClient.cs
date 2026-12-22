@@ -73,6 +73,9 @@ public interface IApiClient
     /// <summary><c>PUT /api/conversations/{id}/opportunity</c>: a person decides the outcome.</summary>
     Task<ApiResult<OpportunityResponse>> SetOpportunityOutcomeAsync(string token, Guid id, SetOpportunityOutcomeRequest request, CancellationToken cancellationToken = default);
 
+    /// <summary><c>PUT /api/conversations/{id}/automated-sender</c>: marks or dismisses the conversation's contact as an automated sender.</summary>
+    Task<ApiResult<Unit>> SetAutomatedSenderAsync(string token, Guid id, bool automated, CancellationToken cancellationToken = default);
+
     /// <summary>
     /// <c>POST /api/conversations/{id}/messages</c>: sends a plain-text WhatsApp message to the customer of the conversation and stores it.
     /// A refusal carries its <see cref="ApiResult{T}.ProblemCode"/> (docs/MESSAGING.md); the API makes one attempt and so does this call.

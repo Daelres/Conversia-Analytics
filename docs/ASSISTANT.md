@@ -144,11 +144,29 @@ customer is not told anything that is not true). The inbox shows **"Pendiente de
 | Disclosure text | "Te escribe el asistente virtual de la empresa. Si prefieres hablar con una persona, dímelo y te comunico con un asesor." | 1 to 300, no links |
 | Handoff line | "Ya le paso tu mensaje a un asesor para que te ayude con esto." | 1 to 300, no links |
 | Handoff keywords | the list above | ≤ 50, ≤ 120 each; `re:` patterns must compile (non-backtracking, 50 ms timeout) |
+| Automated sender phrases | none | ≤ 50, ≤ 120 each; `re:` patterns must compile (non-backtracking, 50 ms timeout) |
 | Tone notes | none | ≤ 500, control characters removed, no links |
 | Language | es-CO | es-CO only |
 
 The tone the owner asked for (roadmap, 2026-11-11): natural, like a good salesperson; not robotic, not a form, not an option menu, not "cheap
 AI". That is about tone, never about pretending to be human. Unit 5b writes the prompt for it.
+
+## Automated senders
+
+`AutomatedSenderDetector` (Application, deterministic, no model call) inspects the latest inbound delivery and recent messages to avoid
+spending AI quota on chatbots, auto-replies, and promotional senders:
+
+- **Signals (first match wins):**
+  1. `auto_reply_phrase`, matched as whole words on the folded text of the latest delivery:
+     - phrases only a sender writes (`AutomatedSenderDetector.SenderPhrases`, e.g. `"no responda a este mensaje"`, `"gracias por comunicarte con"`, `"darse de baja"`, `"responde stop"`);
+     - self-descriptions (`SelfDescriptionPhrases`: `"mensaje automatico"`, `"respuesta automatica"`, `"soy un asistente virtual"`, `"soy un bot"`). These count only in a statement, never in a text with a question mark and never after "no", because a customer uses the same words to ask («¿es una respuesta automática?») or deny («no soy un bot»);
+     - menu prompts (`\b(responde|escribe|envia|digita|marca)\s+(el\s+)?(numero\s+)?[0-9]\s+(para|si)\b`, e.g. «Responde 1 para ventas»; «si me envía 2 opciones» does not match).
+  2. `company_phrase`: the company's `AutomatedSenderPhrases` (same format and `re:` pattern support as handoff keywords).
+  3. `fast_replies`: at least 2 inbound `text` messages of at least 20 characters among the last 10 messages, each arriving 0–3 seconds after an immediately preceding outbound message (a person answers «Ok» that fast, not a paragraph; `button`/`interactive` replies never count).
+  4. `repeated_text`: the same normalized inbound text (≥ 15 characters) appearing 3+ times among the last 20 inbound messages.
+- **What happens:** ingestion flags the contact (`Detected`), skips arming the assistant timer, queues classification with `includeLlm: false`, and increments `discarded.automated_sender`. Imported history is skipped; sandbox conversations run the same detection. Any timer already `Waiting` is discarded with `automated_sender` by `AssistantPolicy.Check` (and `ClassificationCoordinator.PlanAsync` returns the rules-only plan with skip reason `automated_sender`).
+- **Dismiss override:** an advisor can mark (`Confirmed`, reason `marked_by_user`, discarding any `Waiting` timer) or dismiss (`Dismissed`, sticky so detection never flags the contact again) via `PUT /api/conversations/{id}/automated-sender`.
+- **Removed regex branch:** the bare `|\brespuesta automatica\b` alternative was removed from `AssistantRules.AssistantQuestion` so auto-replies are not treated as a customer asking whether they are talking to a bot (question forms like `"¿es una respuesta automática?"` still trigger disclosure).
 
 ## Knowledge base
 

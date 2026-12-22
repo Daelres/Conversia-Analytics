@@ -42,6 +42,8 @@ public class AssistantSettingsResponse
 
     public IReadOnlyList<string> HandoffKeywords { get; set; } = [];
 
+    public IReadOnlyList<string> AutomatedSenderPhrases { get; set; } = [];
+
     public string? ToneNotes { get; set; }
 
     public string Language { get; set; } = AssistantSettings.SupportedLanguage;
@@ -128,6 +130,9 @@ public class UpdateAssistantSettingsRequest
 
     [Display(Name = "Palabras de traspaso")]
     public List<string>? HandoffKeywords { get; set; }
+
+    [Display(Name = "Frases de remitentes automáticos")]
+    public List<string>? AutomatedSenderPhrases { get; set; }
 
     [Display(Name = "Notas de tono")]
     public string? ToneNotes { get; set; }

@@ -202,6 +202,10 @@ public class ConversationDetailResponse : ConversationListItem
     /// </summary>
     public IReadOnlyList<MessageResponse> Messages { get; set; } = [];
 
+    public bool IsAutomatedSender { get; set; }
+
+    public string? AutomatedSenderReason { get; set; }
+
     /// <summary>
     /// Whether the conversation has messages older than the first of <see cref="Messages"/>: ask for them with <c>?before={that message's id}</c>.
     /// False from an API older than this field.
@@ -430,6 +434,9 @@ public class AssignAdvisorRequest
     [Display(Name = "Asesor")]
     public Guid? AdvisorId { get; set; }
 }
+
+/// <summary>Body of <c>PUT /api/conversations/{id}/automated-sender</c>: marks or dismisses the conversation's contact as an automated sender.</summary>
+public sealed record SetAutomatedSenderRequest(bool Automated);
 
 /// <summary>
 /// Body of <c>PUT /api/conversations/{id}/opportunity</c>: a person decides the outcome. <c>Stage</c> is <c>Won</c>, <c>Lost</c> or

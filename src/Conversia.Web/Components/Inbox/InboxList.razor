@@ -42,6 +42,10 @@
                         {
                             <li><Chip Tone="badge.Tone" IconName="badge.Icon" data-testid="badge-assistant" data-assistant="@item.AssistantState">@badge.Text</Chip></li>
                         }
+                        @if (item.IsAutomatedSender)
+                        {
+                            <li><Chip Tone="ChipTone.Warning" IconName="zap" title="@ConversationFormat.AutomatedSenderReason(item.AutomatedSenderReason)" data-testid="badge-automated-sender">Remitente automático</Chip></li>
+                        }
                         @if (item.IsSandbox)
                         {
                             <li><Chip Tone="ChipTone.Warning" IconName="zap" data-testid="badge-sandbox">Sandbox</Chip></li>

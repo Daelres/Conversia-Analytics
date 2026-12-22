@@ -77,6 +77,10 @@ public class InboxItem
     /// <summary>The assistant is preparing its answer right now.</summary>
     public bool AssistantGenerating { get; set; }
 
+    public bool IsAutomatedSender { get; set; }
+
+    public string? AutomatedSenderReason { get; set; }
+
     /// <summary>When the row last changed (or was created): what the delta compares with.</summary>
     public DateTime ChangedAt { get; set; }
 

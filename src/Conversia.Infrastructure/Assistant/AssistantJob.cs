@@ -325,6 +325,9 @@ public sealed class AssistantRunner(
             .FirstOrDefaultAsync();
         var global = await services.GetRequiredService<IPlatformSwitchStore>().IsEnabledAsync(PlatformSwitch.Assistant);
         var admitted = await services.GetRequiredService<IAssistantAdmission>().AdmitAsync(conversation.TenantId, conversation.IsSandbox);
+        var automatedSender = await db.Contacts.AsNoTracking().Where(c => c.Id == conversation.ContactId)
+            .Select(c => c.AutomatedSender == AutomatedSenderVerdict.Detected || c.AutomatedSender == AutomatedSenderVerdict.Confirmed)
+            .FirstAsync();
         var facts = new AssistantFacts(
             GlobalEnabled: global,
             CompanyBlocked: tenant.AssistantBlocked,
@@ -338,7 +341,8 @@ public sealed class AssistantRunner(
             AwaitingReply: conversation.AwaitingReply,
             WindowOpen: CustomerServiceWindow.IsOpen(conversation.LastInboundAt, now),
             WithinActiveHours: AssistantHours.IsActive(settings, knowledge, conversation.BranchId, now, zone.Zone),
-            Admitted: admitted);
+            Admitted: admitted,
+            AutomatedSender: automatedSender);
         return new FactsRead(facts, tenant.ReadReceiptsEnabled);
     }
 

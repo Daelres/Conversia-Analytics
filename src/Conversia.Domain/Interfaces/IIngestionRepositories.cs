@@ -21,6 +21,9 @@ public interface IContactRepository
     /// <summary>Untracked, read-only lookup. Another tenant's contact is indistinguishable from a missing one (null).</summary>
     Task<Contact?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
 
+    /// <summary>Tracked lookup by id for the load-modify-save path inside an ingestion-serialized transaction.</summary>
+    Task<Contact?> GetByIdForUpdateAsync(Guid id, CancellationToken cancellationToken = default);
+
     Task AddAsync(Contact contact, CancellationToken cancellationToken = default);
 
     /// <summary>Persists the changes made to a contact loaded through <see cref="GetByWaIdAsync"/>.</summary>

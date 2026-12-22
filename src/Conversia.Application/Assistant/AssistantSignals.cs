@@ -24,6 +24,10 @@ public interface IAssistantSignals
     /// of this delivery; an echo of the assistant's own pending send (same text, within its window) is not a person.
     /// </summary>
     Task HumanWroteAsync(Conversation conversation, DateTime now, IReadOnlyList<string?>? echoTexts = null, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<string>> GetAutomatedSenderPhrasesAsync(CancellationToken cancellationToken = default);
+
+    Task CountAutomatedSenderDiscardedAsync(Conversation conversation, DateTime now, CancellationToken cancellationToken = default);
 }
 
 public sealed class AssistantSignals(IAssistantRepository assistant, TenantTimeZone zone, ILogger<AssistantSignals> logger, AssistantOptions? options = null) : IAssistantSignals
@@ -117,6 +121,17 @@ public sealed class AssistantSignals(IAssistantRepository assistant, TenantTimeZ
 
     // The inbox's change token and delta read the conversation's last change (docs/MESSAGING.md, "Inbox"): a badge that changed is a change.
     public static void Touch(Conversation conversation, DateTime now) => conversation.UpdatedAt = now;
+
+    public async Task<IReadOnlyList<string>> GetAutomatedSenderPhrasesAsync(CancellationToken cancellationToken = default)
+        => (await SettingsAsync(cancellationToken))?.AutomatedSenderPhrases ?? [];
+
+    public Task CountAutomatedSenderDiscardedAsync(Conversation conversation, DateTime now, CancellationToken cancellationToken = default)
+        => assistant.CountAsync(
+            conversation.TenantId,
+            conversation.IsSandbox,
+            AssistantMetrics.DiscardedBecause(AssistantDiscardReasons.AutomatedSender),
+            zone.LocalDate(now),
+            cancellationToken);
 
     private async Task<AssistantSettings?> SettingsAsync(CancellationToken cancellationToken)
     {

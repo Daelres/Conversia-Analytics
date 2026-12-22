@@ -34,6 +34,9 @@ public interface IConversationService
     /// <paramref name="actingUserId"/> is the user who decides, recorded on the opportunity (<c>StageChangedBy</c>).
     /// </summary>
     Task<OpportunityResponse> SetOutcomeAsync(Guid id, SetOpportunityOutcomeRequest request, Guid? actingUserId = null, CancellationToken cancellationToken = default);
+
+    /// <summary>Marks or dismisses the conversation's contact as an automated sender.</summary>
+    Task SetAutomatedSenderAsync(Guid id, bool automated, CancellationToken cancellationToken = default);
 }
 
 /// <summary>The conversation list filters, parsed: enums are real enums and dates are UTC instants (<c>FromUtc</c> inclusive, <c>ToUtc</c> exclusive).</summary>

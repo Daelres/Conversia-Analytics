@@ -133,6 +133,8 @@ public sealed class ConversationQueries(ApplicationDbContext db) : IConversation
             Opportunity = item.Opportunity,
             Messages = messages,
             HasOlderMessages = hasOlder,
+            IsAutomatedSender = row.Contact.IsAutomatedSender,
+            AutomatedSenderReason = row.Contact.IsAutomatedSender ? row.Contact.AutomatedSenderReason : null,
         };
     }
 

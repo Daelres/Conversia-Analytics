@@ -24,7 +24,7 @@ public class ConversationServiceTests
     private readonly Guid _branch = Guid.NewGuid();
 
     private ConversationService CreateSut()
-        => new(_queries.Object, _conversations.Object, _advisors.Object, new TenantTimeZone("America/Bogota"), new FixedTimeProvider(Now));
+        => new(_queries.Object, _conversations.Object, _advisors.Object, Mock.Of<IContactRepository>(), Mock.Of<IAssistantRepository>(), Mock.Of<ICurrentTenantService>(), new TenantTimeZone("America/Bogota"), new FixedTimeProvider(Now));
 
     private Conversation StoredConversation()
     {

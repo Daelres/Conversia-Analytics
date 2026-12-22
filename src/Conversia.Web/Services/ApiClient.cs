@@ -123,6 +123,9 @@ public sealed class ApiClient : IApiClient
     public Task<ApiResult<OpportunityResponse>> SetOpportunityOutcomeAsync(string token, Guid id, SetOpportunityOutcomeRequest request, CancellationToken cancellationToken = default)
         => SendAsync<OpportunityResponse>(HttpMethod.Put, $"api/conversations/{id}/opportunity", token, request, isUsable: null, cancellationToken);
 
+    public Task<ApiResult<Unit>> SetAutomatedSenderAsync(string token, Guid id, bool automated, CancellationToken cancellationToken = default)
+        => SendAsync<Unit>(HttpMethod.Put, $"api/conversations/{id}/automated-sender", token, new SetAutomatedSenderRequest(automated), isUsable: null, cancellationToken);
+
     public Task<ApiResult<MessageResponse>> SendMessageAsync(string token, Guid id, SendMessageRequest request, CancellationToken cancellationToken = default)
         => SendAsync<MessageResponse>(HttpMethod.Post, $"api/conversations/{id}/messages", token, request, isUsable: null, cancellationToken, SendFailure.SendCodes, _sendTimeout);
 

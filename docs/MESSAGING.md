@@ -388,6 +388,8 @@ and holds it back. The conversation view shows its state with "Tomar la conversa
 messages "Asistente de IA" for the advisors (the customer receives the text alone). Messages carry `sender`. While the assistant prepares an
 answer with read receipts on, the customer sees "escribiendo...".
 
+Both the inbox list (`isAutomatedSender`, `automatedSenderReason`) and the conversation detail show a **"Remitente automático"** badge with the Spanish reason tooltip when the contact is flagged or confirmed. On the conversation detail, advisors with `ConversationsManage` can toggle it with **"No es un bot"** (sticky dismiss) or **"Marcar como remitente automático"** (`POST /conversaciones/{id}/remitente-automatico` → `PUT /api/conversations/{id}/automated-sender`).
+
 ## Read receipts and typing
 
 A company setting, **off by default** because it changes what the customer sees: `GET`/`PUT /api/tenant/messaging-settings`

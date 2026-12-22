@@ -1,4 +1,6 @@
 using Conversia.Application.Exceptions;
+using Conversia.Application.Assistant;
+using Conversia.Application.Interfaces;
 using Conversia.Domain.Entities;
 using Conversia.Domain.Enums;
 using Conversia.Domain.Interfaces;
@@ -48,6 +50,9 @@ public class ContactRepository(ApplicationDbContext dbContext) : IContactReposit
 
     public Task<Contact?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
         => dbContext.Contacts.AsNoTracking().FirstOrDefaultAsync(c => c.Id == id, cancellationToken);
+
+    public Task<Contact?> GetByIdForUpdateAsync(Guid id, CancellationToken cancellationToken = default)
+        => dbContext.Contacts.FirstOrDefaultAsync(c => c.Id == id, cancellationToken);
 
     public async Task AddAsync(Contact contact, CancellationToken cancellationToken = default)
     {
@@ -154,7 +159,7 @@ public class ConversationRepository(ApplicationDbContext dbContext, MessageSendi
     }
 }
 
-public class MessageRepository(ApplicationDbContext dbContext) : IMessageRepository
+public class MessageRepository(ApplicationDbContext dbContext) : IMessageRepository, IRecentMessageReader
 {
     public Task<bool> ExistsAsync(Guid channelId, string providerMessageId, CancellationToken cancellationToken = default)
         => dbContext.Messages.AnyAsync(m => m.ChannelId == channelId && m.ProviderMessageId == providerMessageId, cancellationToken);
@@ -198,5 +203,18 @@ public class MessageRepository(ApplicationDbContext dbContext) : IMessageReposit
             .FirstOrDefaultAsync(cancellationToken);
 
         return row is null ? null : (row.ProviderMessageId, row.SentAt);
+    }
+
+    public async Task<IReadOnlyList<DetectorMessage>> ListRecentAsync(Guid conversationId, int take, CancellationToken cancellationToken = default)
+    {
+        var rows = await dbContext.Messages.AsNoTracking()
+            .Where(m => m.ConversationId == conversationId)
+            .OrderByDescending(m => m.SentAt).ThenByDescending(m => m.CreatedAt)
+            .Take(take)
+            .Select(m => new { m.Direction, m.Type, m.Text, m.SentAt })
+            .ToListAsync(cancellationToken);
+
+        rows.Reverse();
+        return rows.Select(r => new DetectorMessage(r.Direction == MessageDirection.Inbound, r.Type, r.Text, r.SentAt)).ToList();
     }
 }

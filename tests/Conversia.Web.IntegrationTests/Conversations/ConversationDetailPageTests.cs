@@ -226,7 +226,7 @@ public class ConversationDetailPageTests
         var page = await harness.OpenAsync(Url(ConversationsStub.Won));
 
         Assert.False(page.Document.QuerySelector("[data-testid=manage-panel]")!.HasAttribute("hidden"));
-        Assert.Equal(2, page.Select("[data-testid=manage-panel] button[type=submit]").Count());
+        Assert.Equal(3, page.Select("[data-testid=manage-panel] button[type=submit]").Count());
     }
 
     [Fact]

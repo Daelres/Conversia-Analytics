@@ -100,6 +100,8 @@ public partial class AssistantSettings : BaseEntity
 
     public List<string> HandoffKeywords { get; private set; } = [.. DefaultHandoffKeywords];
 
+    public List<string> AutomatedSenderPhrases { get; private set; } = [];
+
     public string? ToneNotes { get; private set; }
 
     public string Language { get; private set; } = SupportedLanguage;
@@ -155,6 +157,7 @@ public partial class AssistantSettings : BaseEntity
         }
 
         var keywords = Keywords(values.HandoffKeywords ?? []);
+        var automatedSenderPhrases = Keywords(values.AutomatedSenderPhrases ?? []);
 
         ReplyDelaySeconds = values.ReplyDelaySeconds;
         ActiveHours = values.ActiveHours;
@@ -166,6 +169,7 @@ public partial class AssistantSettings : BaseEntity
         DisclosureText = disclosure;
         HandoffLine = handoffLine;
         HandoffKeywords = keywords;
+        AutomatedSenderPhrases = automatedSenderPhrases;
         ToneNotes = string.IsNullOrEmpty(tone) ? null : tone;
         Language = SupportedLanguage;
     }
@@ -308,4 +312,5 @@ public sealed record AssistantSettingsValues(
     string? HandoffLine,
     IReadOnlyList<string>? HandoffKeywords,
     string? ToneNotes,
-    string? Language);
+    string? Language,
+    IReadOnlyList<string>? AutomatedSenderPhrases = null);
